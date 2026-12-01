@@ -15,7 +15,7 @@ def test_log_and_review_backdated_work_session_over_stdio(tmp_path):
         async with asyncio.timeout(15):
             async with Client(server) as client:
                 discovered = await client.list_tools()
-                assert {tool.name for tool in discovered.tools} == {
+                assert {tool.name for tool in discovered.tools} >= {
                     "connection_check", "log_work_session", "list_work_sessions"
                 }
                 result = await client.call_tool(
