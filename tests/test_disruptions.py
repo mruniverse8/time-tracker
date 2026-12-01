@@ -172,6 +172,15 @@ def test_tools_expose_persisted_review_over_new_server_process(tmp_path, monkeyp
             assert saved[0]['original_start'] == '2026-12-01T09:00:00-04:00'
             assert saved[0]['status'] == 'annotated'
 
+            original = await client.call_tool('generate_daily_report', {'date': '2026-12-01'})
+            moved = await client.call_tool('generate_daily_report', {'date': '2026-12-03'})
+            assert not original.is_error and not moved.is_error
+            original_markdown = original.structured_content['markdown']
+            assert '## Schedule disruptions' in original_markdown
+            assert 'Reading' in original_markdown and '09:00' in original_markdown
+            assert 'Other' in original_markdown
+            assert '## Schedule disruptions' not in moved.structured_content['markdown']
+
     asyncio.run(exercise())
 
 
