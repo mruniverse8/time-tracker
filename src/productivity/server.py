@@ -1,4 +1,24 @@
+from dataclasses import asdict
+from datetime import date as calendar_date
+from typing import TypedDict
+
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import StrictInt
+
+from productivity.storage import configured_store
+
+
+class WorkSessionResult(TypedDict):
+    id: int
+    area: str
+    date: str
+    minutes: int
+
+
+class WorkSessionListResult(TypedDict):
+    sessions: list[WorkSessionResult]
+
 
 from productivity.planned_blocks import list_planned_blocks
 
@@ -13,6 +33,39 @@ server.tool(
 def connection_check() -> dict[str, str]:
     """Check that the productivity MCP server is reachable."""
     return {"status": "ok"}
+
+
+@server.tool()
+def log_work_session(area: str, date: str, minutes: StrictInt) -> WorkSessionResult:
+    """Log productive minutes for an area on an explicit YYYY-MM-DD date."""
+    area = area.strip()
+    if not area:
+        raise ToolError("area must contain a name")
+    if minutes <= 0:
+        raise ToolError("minutes must be a positive integer")
+    session = configured_store().log_work_session(area, parse_date(date), minutes)
+    return {**asdict(session), "date": session.date.isoformat()}
+
+
+@server.tool()
+def list_work_sessions(date: str) -> WorkSessionListResult:
+    """List work sessions for an explicit YYYY-MM-DD date."""
+    sessions = configured_store().list_work_sessions(parse_date(date))
+    return {
+        "sessions": [
+            {**asdict(session), "date": session.date.isoformat()} for session in sessions
+        ]
+    }
+
+
+def parse_date(value: str) -> calendar_date:
+    try:
+        parsed = calendar_date.fromisoformat(value)
+    except ValueError as error:
+        raise ToolError("date must be a valid YYYY-MM-DD date") from error
+    if parsed.isoformat() != value:
+        raise ToolError("date must use YYYY-MM-DD format")
+    return parsed
 
 
 def main() -> None:

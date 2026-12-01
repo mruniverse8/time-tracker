@@ -15,6 +15,24 @@ Open a fresh Codex conversation and ask it to call `connection_check` on the `pr
 
 Run the same discovery and call with `uv run --locked pytest`. If Codex cannot start the server, check that `codex mcp get productivity` points to this checkout's Python environment.
 
+## Log and review work sessions
+
+Ask Codex to call `log_work_session` with an area, a date in `YYYY-MM-DD` format, and a positive whole number of minutes. For example:
+
+```json
+{"area": "Machine learning", "date": "2025-01-15", "minutes": 45}
+```
+
+The tool returns the saved session's `id`, `area`, `date`, and `minutes`. Backdated entries are supported. Call `list_work_sessions` with `{"date": "2025-01-15"}` to receive `{"sessions": [...]}` for that day; days without records return an empty list. Each log call creates a separate session. Logging time never completes or changes an Apple reminder.
+
+Sessions persist in `~/.local/share/productivity/productivity.sqlite3` across server restarts. Set `PRODUCTIVITY_DB_PATH` to a different SQLite file when registering the server; parent directories are created automatically:
+
+```sh
+codex mcp add productivity --env PRODUCTIVITY_DB_PATH="$HOME/.local/share/productivity/productivity.sqlite3" -- "$(pwd)/.venv/bin/python" -m productivity
+```
+
+The storage read interface for future reports is `productivity.storage.configured_store().list_work_sessions(start_date, end_date=None)`. It accepts Python `datetime.date` values and returns `WorkSession` records (`id`, `area`, `date`, `minutes`), ordered by date then ID. Both bounds are inclusive; omitting `end_date` reads one day. A reversed range raises `ValueError`.
+
 ## Planned daily workflow
 
 1. Review today's Calendar blocks and due reminders before you begin. Changes that overlap another event prompt a warning in Codex.

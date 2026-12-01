@@ -1,14 +1,16 @@
 import asyncio
+import os
 import sys
 
 from mcp import Client, StdioServerParameters
 
 
-def test_connection_check_over_stdio():
+def test_connection_check_over_stdio(tmp_path):
     async def exercise_server():
         server = StdioServerParameters(
             command=sys.executable,
             args=["-m", "productivity"],
+            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
         )
         async with asyncio.timeout(15):
             async with Client(server) as client:
