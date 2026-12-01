@@ -26,6 +26,8 @@ def render_daily_report(
     ]
     if planned["status"] == "available":
         lines.append(f"**Total planned: {planned_minutes(planned['blocks'])} minutes**")
+    elif planned["status"] == "disabled":
+        lines.append("Apple Calendar MCP is disabled. Planned time is unavailable.")
     else:
         lines.append("Apple Calendar unavailable. Planned time could not be loaded.")
     lines.extend(["", "## Recorded productive time", ""])

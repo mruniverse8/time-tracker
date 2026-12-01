@@ -1,11 +1,8 @@
 import asyncio
 import json
-import os
 import sys
 
 import pytest
-
-from mcp import Client, StdioServerParameters
 
 from productivity.planned_blocks import list_planned_blocks
 
@@ -28,6 +25,8 @@ def calendar_provider(tmp_path, monkeypatch, events, *, structured=True, is_erro
     provider.write_text(
         f"#!{sys.executable}\n"
         "import json, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(calls)!r}).touch()\n"
         f"response = {response!r}\n"
         "for line in sys.stdin:\n"
         "    request = json.loads(line)\n"
@@ -65,7 +64,7 @@ def event(**changes):
     } | changes
 
 
-def test_planned_blocks_over_stdio_preserve_identity_and_clip_day(tmp_path, monkeypatch):
+def test_planned_blocks_preserve_identity_and_clip_day(tmp_path, monkeypatch):
     calls = calendar_provider(tmp_path, monkeypatch, [
         event(start="2026-11-30 23:30", end="2026-12-01 01:00", recurring=True,
               occurrence_start="2026-11-30 23:30"),
@@ -74,15 +73,7 @@ def test_planned_blocks_over_stdio_preserve_identity_and_clip_day(tmp_path, monk
         event(id="next-day", start="2026-12-02 00:00", end="2026-12-02 01:00"),
     ])
 
-    async def exercise():
-        async with Client(StdioServerParameters(command=sys.executable, args=["-m", "productivity"], env=dict(os.environ))) as client:
-            tools = await client.list_tools()
-            assert "list_planned_blocks" in [tool.name for tool in tools.tools]
-            result = await client.call_tool("list_planned_blocks", {"date": "2026-12-01"})
-            assert not result.is_error
-            return result.structured_content
-
-    result = asyncio.run(exercise())
+    result = asyncio.run(list_planned_blocks("2026-12-01"))
     assert result["status"] == "available", result
     assert result["time_zone"] == "America/La_Paz"
     assert result["day_start"] == "2026-12-01T00:00:00-04:00"

@@ -154,19 +154,12 @@ def test_tools_expose_persisted_review_over_new_server_process(tmp_path, monkeyp
     import os
     from mcp import Client, StdioServerParameters
 
-    provider(tmp_path, monkeypatch, recurring=False, occurrence_start=None)
+    _, calls = provider(tmp_path, monkeypatch, recurring=False, occurrence_start=None)
+    result = record(original_label='Reading', reason='Other', occurrence_start='')
+    assert result['status'] == 'annotated', result
+    saved_calls = calls.read_text()
 
     async def exercise():
-        async with Client(StdioServerParameters(command=sys.executable, args=['-m', 'productivity'], env=dict(os.environ))) as client:
-            tools = await client.list_tools()
-            assert {'record_disruption', 'list_disruptions'} <= {tool.name for tool in tools.tools}
-            result = await client.call_tool('record_disruption', {
-                'moved_event_id': 'moved', 'original_label': 'Reading',
-                'original_start': '2026-12-01T09:00', 'original_end': '2026-12-01T10:00',
-                'reason': 'Other',
-            })
-            assert not result.is_error
-            assert result.structured_content['status'] == 'annotated', result.structured_content
         async with Client(StdioServerParameters(command=sys.executable, args=['-m', 'productivity'], env=dict(os.environ))) as client:
             result = await client.call_tool('list_disruptions', {'date': '2026-12-01'})
             assert not result.is_error
@@ -185,6 +178,7 @@ def test_tools_expose_persisted_review_over_new_server_process(tmp_path, monkeyp
             assert '## Schedule disruptions' not in moved.structured_content['markdown']
 
     asyncio.run(exercise())
+    assert calls.read_text() == saved_calls
 
 
 def test_detached_occurrence_can_be_verified_and_retried(tmp_path, monkeypatch):

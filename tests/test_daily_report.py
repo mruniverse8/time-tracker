@@ -1,10 +1,14 @@
 import asyncio
 import os
 import sys
+from datetime import date as Date
 
 import pytest
 
 from mcp import Client, StdioServerParameters
+
+from productivity.daily_report import render_daily_report
+from productivity.planned_blocks import list_planned_blocks
 
 from test_planned_blocks import calendar_provider, event
 
@@ -15,7 +19,9 @@ def isolated_calendar(monkeypatch):
     monkeypatch.delenv("PRODUCTIVITY_APPLE_CALENDAR_MCP", raising=False)
 
 
-def test_daily_report_groups_only_selected_dates_sessions_over_stdio(tmp_path):
+def test_daily_report_uses_only_saved_sessions_even_with_calendar_configured(tmp_path, monkeypatch):
+    calls = calendar_provider(tmp_path, monkeypatch, [event()])
+
     async def exercise_server():
         server = StdioServerParameters(
             command=sys.executable,
@@ -25,7 +31,9 @@ def test_daily_report_groups_only_selected_dates_sessions_over_stdio(tmp_path):
         async with asyncio.timeout(15):
             async with Client(server) as client:
                 discovered = await client.list_tools()
-                assert "generate_daily_report" in {tool.name for tool in discovered.tools}
+                tools = {tool.name for tool in discovered.tools}
+                assert "generate_daily_report" in tools
+                assert tools.isdisjoint({"list_planned_blocks", "record_disruption"})
                 for area, date, minutes in (
                     ("Physics", "2025-01-15", 45),
                     ("Calculus", "2025-01-15", 30),
@@ -43,7 +51,7 @@ def test_daily_report_groups_only_selected_dates_sessions_over_stdio(tmp_path):
                     "markdown": (
                         "# Daily report: 2025-01-15\n\n"
                         "## Planned time\n\n"
-                        "Apple Calendar unavailable. Planned time could not be loaded.\n\n"
+                        "Apple Calendar MCP is disabled. Planned time is unavailable.\n\n"
                         "## Recorded productive time\n\n"
                         "- Calculus: 30 minutes\n"
                         "- Physics: 60 minutes\n\n"
@@ -52,6 +60,7 @@ def test_daily_report_groups_only_selected_dates_sessions_over_stdio(tmp_path):
                 }
 
     asyncio.run(exercise_server())
+    assert not calls.exists()
 
 
 def test_daily_report_regenerates_empty_day_using_latest_sessions(tmp_path):
@@ -70,7 +79,7 @@ def test_daily_report_regenerates_empty_day_using_latest_sessions(tmp_path):
                     "markdown": (
                         "# Daily report: 2025-01-15\n\n"
                         "## Planned time\n\n"
-                        "Apple Calendar unavailable. Planned time could not be loaded.\n\n"
+                        "Apple Calendar MCP is disabled. Planned time is unavailable.\n\n"
                         "## Recorded productive time\n\n"
                         "No work sessions recorded.\n\n"
                         "**Total recorded: 0 minutes**\n"
@@ -108,7 +117,7 @@ def test_daily_report_preserves_area_names_as_safe_markdown_text(tmp_path):
                 assert report.structured_content["markdown"] == (
                     "# Daily report: 2025-01-15\n\n"
                     "## Planned time\n\n"
-                    "Apple Calendar unavailable. Planned time could not be loaded.\n\n"
+                    "Apple Calendar MCP is disabled. Planned time is unavailable.\n\n"
                     "## Recorded productive time\n\n"
                     "- Physics: 10 minutes\n"
                     r"- Study \# Heading \| \[link\]\(https://example.com\) \*bold\* &lt;b&gt;&amp;: 10 minutes"
@@ -134,7 +143,12 @@ def test_daily_report_requires_valid_explicit_date_over_stdio(tmp_path):
     asyncio.run(exercise_server())
 
 
-def test_daily_report_counts_union_of_clipped_planned_blocks_over_stdio(tmp_path, monkeypatch):
+def render_report_with_calendar_fixture(date):
+    planned = asyncio.run(list_planned_blocks(date))
+    return render_daily_report(Date.fromisoformat(date), [], planned, [])
+
+
+def test_daily_report_counts_union_of_clipped_planned_blocks(tmp_path, monkeypatch):
     calendar_provider(tmp_path, monkeypatch, [
         event(id="overnight", start="2026-11-30 23:00", end="2026-12-01 01:00"),
         event(id="overlap", start="2026-12-01 00:30", end="2026-12-01 02:00"),
@@ -143,58 +157,21 @@ def test_daily_report_counts_union_of_clipped_planned_blocks_over_stdio(tmp_path
         event(id="all-day", all_day=True, start="2026-12-01", end="2026-12-02"),
     ])
 
-    async def exercise():
-        server = StdioServerParameters(
-            command=sys.executable, args=["-m", "productivity"],
-            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
-        )
-        async with asyncio.timeout(15):
-            async with Client(server) as client:
-                await client.call_tool("log_work_session", {
-                    "area": "Physics", "date": "2026-12-01", "minutes": 45,
-                })
-                report = await client.call_tool("generate_daily_report", {"date": "2026-12-01"})
-                assert not report.is_error
-                markdown = report.structured_content["markdown"]
-                assert "## Planned time" in markdown
-                assert "**Total planned: 150 minutes**" in markdown
-                assert "- Physics: 45 minutes" in markdown
-                assert "**Total recorded: 45 minutes**" in markdown
-
-    asyncio.run(exercise())
+    assert "**Total planned: 150 minutes**" in render_report_with_calendar_fixture("2026-12-01")
 
 
 def test_daily_report_regenerates_planned_minutes_after_block_moves(tmp_path, monkeypatch):
     calendar_provider(tmp_path, monkeypatch, [event()])
+    original = render_report_with_calendar_fixture("2026-12-01")
+    assert "**Total planned: 60 minutes**" in original
 
-    async def exercise():
-        server = StdioServerParameters(
-            command=sys.executable, args=["-m", "productivity"],
-            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
-        )
-        async with asyncio.timeout(15):
-            async with Client(server) as client:
-                await client.call_tool("log_work_session", {
-                    "area": "Physics", "date": "2026-12-01", "minutes": 45,
-                })
-                original = await client.call_tool("generate_daily_report", {"date": "2026-12-01"})
-                assert not original.is_error
-                assert "**Total planned: 60 minutes**" in original.structured_content["markdown"]
-                calendar_provider(tmp_path, monkeypatch, [event(
-                    start="2026-12-02 09:00", end="2026-12-02 10:00",
-                )])
-                regenerated = await client.call_tool("generate_daily_report", {"date": "2026-12-01"})
-                assert not regenerated.is_error
-                markdown = regenerated.structured_content["markdown"]
-                assert "**Total planned: 0 minutes**" in markdown
-                assert "unavailable" not in markdown
-                assert "- Physics: 45 minutes" in markdown
-                moved = await client.call_tool("generate_daily_report", {"date": "2026-12-02"})
-                assert not moved.is_error
-                assert "**Total planned: 60 minutes**" in moved.structured_content["markdown"]
-                assert "**Total recorded: 0 minutes**" in moved.structured_content["markdown"]
-
-    asyncio.run(exercise())
+    calendar_provider(tmp_path, monkeypatch, [event(
+        start="2026-12-02 09:00", end="2026-12-02 10:00",
+    )])
+    regenerated = render_report_with_calendar_fixture("2026-12-01")
+    moved = render_report_with_calendar_fixture("2026-12-02")
+    assert "**Total planned: 0 minutes**" in regenerated
+    assert "**Total planned: 60 minutes**" in moved
 
 
 @pytest.mark.parametrize("date,start,end,minutes", [
@@ -207,15 +184,4 @@ def test_daily_report_counts_elapsed_planned_minutes_across_dst(
     calendar_provider(tmp_path, monkeypatch, [event(start=start, end=end)])
     monkeypatch.setenv("TZ", "America/New_York")
 
-    async def exercise():
-        server = StdioServerParameters(
-            command=sys.executable, args=["-m", "productivity"],
-            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
-        )
-        async with asyncio.timeout(15):
-            async with Client(server) as client:
-                report = await client.call_tool("generate_daily_report", {"date": date})
-                assert not report.is_error
-                assert f"**Total planned: {minutes} minutes**" in report.structured_content["markdown"]
-
-    asyncio.run(exercise())
+    assert f"**Total planned: {minutes} minutes**" in render_report_with_calendar_fixture(date)

@@ -24,10 +24,9 @@ def recap_server(database):
     )
 
 
-@pytest.mark.parametrize("calendar_available", [False, True])
-def test_recap_create_read_edit_report_and_restart(tmp_path, monkeypatch, calendar_available):
-    if calendar_available:
-        calendar_provider(tmp_path, monkeypatch, [])
+@pytest.mark.parametrize("calendar_configured", [False, True])
+def test_recap_create_read_edit_report_and_restart(tmp_path, monkeypatch, calendar_configured):
+    calls = calendar_provider(tmp_path, monkeypatch, []) if calendar_configured else None
     database = tmp_path / "nested" / "recaps.sqlite3"
     original = "  I finished the plan.\nAn interruption slowed me down.\n\nStill a useful day.  "
     edited = "A corrected account.\n\nI also finished the reading."
@@ -56,11 +55,7 @@ def test_recap_create_read_edit_report_and_restart(tmp_path, monkeypatch, calend
                 markdown = report.structured_content["markdown"]
                 assert "## Daily recap\n\n&#32;&#32;I finished the plan\\.\nAn interruption slowed me down\\.\n\nStill a useful day\\.  \n" in markdown
                 assert "**Total recorded: 0 minutes**" in markdown
-                if calendar_available:
-                    assert "**Total planned: 0 minutes**" in markdown
-                    assert "unavailable" not in markdown
-                else:
-                    assert "Apple Calendar unavailable" in markdown
+                assert "Apple Calendar MCP is disabled." in markdown
                 for text in (edited, edited):
                     saved = await client.call_tool("save_daily_recap", {"date": "2026-12-01", "text": text})
                     assert not saved.is_error
@@ -79,6 +74,8 @@ def test_recap_create_read_edit_report_and_restart(tmp_path, monkeypatch, calend
                 assert result.structured_content == {"date": "2026-12-01", "text": edited}
 
     asyncio.run(exercise())
+    if calls is not None:
+        assert not calls.exists()
     with sqlite3.connect(database) as connection:
         assert connection.execute(
             "SELECT date, text FROM daily_recap_revisions ORDER BY id"
