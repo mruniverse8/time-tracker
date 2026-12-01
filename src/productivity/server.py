@@ -64,11 +64,15 @@ def list_work_sessions(date: str) -> WorkSessionListResult:
 
 
 @server.tool()
-def generate_daily_report(date: str) -> DailyReportResult:
-    """Generate Markdown for an explicit YYYY-MM-DD date from current work sessions."""
+async def generate_daily_report(date: str) -> DailyReportResult:
+    """Generate Markdown for an explicit YYYY-MM-DD date from current planned blocks and work sessions."""
     work_date = parse_date(date)
     sessions = configured_store().list_work_sessions(work_date)
-    return {"date": work_date.isoformat(), "markdown": render_daily_report(work_date, sessions)}
+    planned = await list_planned_blocks(date)
+    return {
+        "date": work_date.isoformat(),
+        "markdown": render_daily_report(work_date, sessions, planned),
+    }
 
 
 def parse_date(value: str) -> calendar_date:
