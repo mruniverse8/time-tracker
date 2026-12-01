@@ -7,6 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import StrictInt
 
 from productivity.daily_report import render_daily_report
+from productivity.disruptions import list_disruptions, record_disruption
 from productivity.planned_blocks import list_planned_blocks
 from productivity.storage import configured_store
 
@@ -28,6 +29,14 @@ class DailyReportResult(TypedDict):
 
 
 server = MCPServer("productivity")
+server.tool(
+    description="Record a disruption for an already moved block. Supply its original label and explicit ISO times; recurring blocks require occurrence_start. Annotates only the moved title and notes.",
+    structured_output=True,
+)(record_disruption)
+server.tool(
+    description="Review persisted disruptions by original YYYY-MM-DD date, including pending annotations.",
+    structured_output=True,
+)(list_disruptions)
 server.tool(
     description="Read timed productivity calendar blocks intersecting a local date (YYYY-MM-DD).",
     structured_output=True,
@@ -69,9 +78,10 @@ async def generate_daily_report(date: str) -> DailyReportResult:
     work_date = parse_date(date)
     sessions = configured_store().list_work_sessions(work_date)
     planned = await list_planned_blocks(date)
+    disruptions = list_disruptions(date)["disruptions"]
     return {
         "date": work_date.isoformat(),
-        "markdown": render_daily_report(work_date, sessions, planned),
+        "markdown": render_daily_report(work_date, sessions, planned, disruptions),
     }
 
 

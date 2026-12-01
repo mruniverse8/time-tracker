@@ -1,15 +1,18 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime, timezone
-from html import escape
 import re
+from html import escape
 from typing import Any
 
 from productivity.storage import WorkSession
 
 
 def render_daily_report(
-    work_date: date, sessions: Iterable[WorkSession], planned: dict[str, Any]
+    work_date: date,
+    sessions: Iterable[WorkSession],
+    planned: dict[str, Any],
+    disruptions: list[dict[str, Any]],
 ) -> str:
     minutes_by_area: dict[str, int] = defaultdict(int)
     for session in sessions:
@@ -32,6 +35,19 @@ def render_daily_report(
     if not minutes_by_area:
         lines.append("No work sessions recorded.")
     lines.extend(["", f"**Total recorded: {sum(minutes_by_area.values())} minutes**", ""])
+    if disruptions:
+        lines.extend(["## Schedule disruptions", ""])
+        for disruption in disruptions:
+            label = markdown_text(disruption["original_label"])
+            start = disruption["original_start"].replace("T", " ")
+            end = disruption["original_end"].replace("T", " ")
+            reason = markdown_text(disruption["reason"])
+            details = markdown_text(disruption["details"])
+            entry = f"- {label} from {start} to {end}. {reason}"
+            if details:
+                entry += f". {details}"
+            lines.append(entry)
+        lines.append("")
     return "\n".join(lines)
 
 
