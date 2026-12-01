@@ -32,6 +32,9 @@ for line in sys.stdin:
         params = request['params']
         with calls.open('a') as log:
             log.write(json.dumps(params) + '\\n')
+        if state.with_suffix('.unavailable').exists():
+            print(json.dumps({{'jsonrpc': '2.0', 'id': request['id'], 'result': {{'isError': True, 'content': [{{'type': 'text', 'text': 'Calendar unavailable'}}]}}}}), flush=True)
+            continue
         event = json.loads(state.read_text())
         if params['name'] == 'update_event':
             with sqlite3.connect({str(tmp_path / 'productivity.sqlite3')!r}) as db:
@@ -222,3 +225,35 @@ def test_concurrent_disruptions_preserve_both_reports(tmp_path, monkeypatch):
     event = json.loads(state.read_text())
     assert event['notes'].count('[productivity-disruption:') == 2
     assert event['title'] == '⚠️ Reading'
+
+
+def test_first_lookup_outage_preserves_original_and_recovers_with_same_id(tmp_path, monkeypatch):
+    state, calls = provider(tmp_path, monkeypatch)
+    before = state.read_text()
+    state.with_suffix('.unavailable').touch()
+    first = record()
+    assert first['status'] == 'pending', first
+    saved = list_disruptions('2026-12-01')['disruptions']
+    assert len(saved) == 1
+    assert saved[0]['id'] == first['id']
+    assert saved[0]['status'] == 'pending'
+    assert saved[0]['original_label'] == 'Read chapter 1'
+    assert saved[0]['original_start'] == '2026-12-01T09:00:00-04:00'
+    assert saved[0]['original_end'] == '2026-12-01T10:00:00-04:00'
+    assert saved[0]['reason'] == 'Emergency'
+    assert saved[0]['details'] == 'Urgent family call'
+    assert list_disruptions('2026-12-03')['disruptions'] == []
+    assert state.read_text() == before
+    assert all(json.loads(line)['name'] == 'get_event' for line in calls.read_text().splitlines())
+    state.with_suffix('.unavailable').unlink()
+    recovered = record()
+    assert recovered['status'] == 'annotated', recovered
+    assert recovered['id'] == first['id']
+    assert len(list_disruptions('2026-12-01')['disruptions']) == 1
+    assert list_disruptions('2026-12-01')['disruptions'][0]['status'] == 'annotated'
+    assert sum(json.loads(line)['name'] == 'update_event' for line in calls.read_text().splitlines()) == 1
+    state.with_suffix('.unavailable').touch()
+    retry = record()
+    assert retry['status'] == 'annotated', retry
+    assert retry['id'] == first['id']
+    assert list_disruptions('2026-12-01')['disruptions'][0]['status'] == 'annotated'
