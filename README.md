@@ -35,9 +35,11 @@ The storage read interface for future reports is `productivity.storage.configure
 
 ## Generate a daily report
 
-Call `generate_daily_report` with `{"date": "2025-01-15"}`. The structured result contains `date` and `markdown`, with recorded minutes grouped by area and a daily total. A day without sessions reports zero recorded minutes. Every call reads the latest saved sessions, so calling again after logging time regenerates the report. The tool returns Markdown to Codex without saving a Markdown file. This report currently covers recorded work only; planned Calendar time is not included.
+Call `generate_daily_report` with `{"date": "2025-01-15"}`. The structured result contains `date` and `markdown`. Each call reads the current Calendar schedule and saved work sessions. Planned minutes follow blocks when they move, and overlapping planned minutes count once. Recorded minutes are grouped by area and total zero on a day without work sessions.
 
-The renderer is `productivity.daily_report.render_daily_report(work_date, sessions)`, separate from the server's record lookup so future planned-time sections can be composed there.
+Recorded schedule disruptions appear on the original day, even after the block moves. If Apple Calendar is unavailable, the report flags planned time as unavailable and still shows the SQLite-backed sections. The tool returns Markdown to Codex without saving a Markdown file.
+
+The renderer is `productivity.daily_report.render_daily_report(work_date, sessions, planned, disruptions)`.
 
 ## Planned daily workflow
 
@@ -54,7 +56,7 @@ The renderer is `productivity.daily_report.render_daily_report(work_date, sessio
 
 `list_planned_blocks(date="2026-12-01")` reads timed events intersecting the selected local day. Configure the productivity server process with `PRODUCTIVITY_APPLE_CALENDAR_MCP` set to an absolute path to an already installed [Puhavik/apple-calendar-mcp](https://github.com/Puhavik/apple-calendar-mcp) executable, and `PRODUCTIVITY_CALENDAR` set to the productivity calendar name. For duplicate names, use the provider's `Title (Source)` form. The server never installs this provider or changes Codex configuration.
 
-The adapter was checked against [`main.swift` at ec2cd37634ea95a93b674f791c9b2de05ef27a67](https://github.com/Puhavik/apple-calendar-mcp/blob/ec2cd37634ea95a93b674f791c9b2de05ef27a67/main.swift). It calls only `list_events`, using `from` and `to` at midnight, and consumes its `structuredContent.events` payload. The upstream executable requests Calendar and Reminders permissions at startup; configure and authorize it separately. Live Calendar access and identifier stability on an authorized test calendar remain unverified. The automated tests use an isolated stdio fixture with the upstream request and response shapes and do not read or change Calendar data.
+The adapter was checked against [`main.swift` at ec2cd37634ea95a93b674f791c9b2de05ef27a67](https://github.com/Puhavik/apple-calendar-mcp/blob/ec2cd37634ea95a93b674f791c9b2de05ef27a67/main.swift). `list_planned_blocks` calls `list_events` with `from` and `to` at midnight and reads the `structuredContent.events` payload. The upstream executable requests Calendar and Reminders permissions at startup; configure and authorize it separately. The automated tests use an isolated stdio fixture with the upstream request and response shapes and do not read or change Calendar data.
 
 Dates and provider timestamps use the host's local IANA time zone, taken from `TZ` when set or `/etc/localtime`. The time zone is passed as `TZ` to the provider alongside the MCP SDK's standard subprocess environment; other project environment variables are not forwarded. Use an IANA name such as `America/La_Paz` for `TZ`. Results expose `time_zone`, aware ISO `day_start` and `day_end`, and each block's original `start` and `end`, plus `clipped_start` and `clipped_end` within the half-open day. All-day events and events touching only a day boundary are excluded. Each block retains the provider's event `id`, calendar title, and raw `occurrence_start` for a recurring occurrence; these must travel together when resolving a later change. Overlaps remain separate for a report to union their intervals.
 
