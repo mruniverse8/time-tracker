@@ -1,6 +1,9 @@
 import asyncio
+import json
 import os
 import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -127,11 +130,71 @@ def test_daily_report_requires_valid_explicit_date_over_stdio(tmp_path):
         )
         async with asyncio.timeout(15):
             async with Client(server) as client:
-                for arguments in ({}, {"date": ""}, {"date": "2025-02-30"}, {"date": "20250115"}):
+                for arguments in (
+                    {}, {"date": ""}, {"date": "2025-02-30"}, {"date": "20250115"}, {"date": "today"},
+                ):
                     result = await client.call_tool("generate_daily_report", arguments)
                     assert result.is_error, arguments
 
     asyncio.run(exercise_server())
+
+
+def test_daily_report_for_local_today_when_utc_is_already_tomorrow(tmp_path, monkeypatch):
+    calls = calendar_provider(tmp_path, monkeypatch, [
+        event(id="ml", start="2026-12-01 09:00", end="2026-12-01 09:45"),
+        event(id="math", start="2026-12-01 10:00", end="2026-12-01 10:30"),
+        event(id="project", start="2026-12-01 23:00", end="2026-12-02 00:30"),
+    ])
+    utc_now = datetime.fromisoformat("2026-12-02T01:30:00+00:00")
+    zone = ZoneInfo(os.environ["TZ"])
+    local_now = utc_now.astimezone(zone)
+    today = local_now.date().isoformat()
+    assert today == "2026-12-01"
+
+    async def exercise():
+        server = StdioServerParameters(
+            command=sys.executable, args=["-m", "productivity"],
+            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
+        )
+        async with asyncio.timeout(15):
+            async with Client(server) as client:
+                for area, date, minutes in (
+                    ("ML", today, 40),
+                    ("MATH", today, 25),
+                    ("Project 1", today, 50),
+                    ("ML", utc_now.date().isoformat(), 99),
+                ):
+                    result = await client.call_tool(
+                        "log_work_session", {"area": area, "date": date, "minutes": minutes},
+                    )
+                    assert not result.is_error
+                report = await client.call_tool("generate_daily_report", {"date": today})
+                assert not report.is_error
+                return report.structured_content
+
+    report = asyncio.run(exercise())
+    assert report == {
+        "date": "2026-12-01",
+        "markdown": (
+            "# Daily report: 2026-12-01\n\n"
+            "## Planned time\n\n"
+            "**Total planned: 135 minutes**\n\n"
+            "## Recorded productive time\n\n"
+            "- MATH: 25 minutes\n"
+            "- ML: 40 minutes\n"
+            "- Project 1: 50 minutes\n\n"
+            "**Total recorded: 115 minutes**\n"
+        ),
+    }
+    calendar_query = json.loads(calls.read_text())["arguments"]
+    assert calendar_query == {
+        "from": "2026-12-01 00:00", "to": "2026-12-02 00:00", "calendar": "Productivity",
+    }
+    print(f"UTC clock: {utc_now.isoformat()}")
+    print(f"Local clock ({zone.key}): {local_now.isoformat()}")
+    print(f"MCP date argument: {today}")
+    print(f"Calendar window: {calendar_query['from']} to {calendar_query['to']}\n")
+    print(report["markdown"], end="")
 
 
 def test_daily_report_counts_union_of_clipped_planned_blocks_over_stdio(tmp_path, monkeypatch):

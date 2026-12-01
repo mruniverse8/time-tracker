@@ -7,7 +7,7 @@ import pytest
 
 from mcp import Client, StdioServerParameters
 
-from productivity.planned_blocks import list_planned_blocks
+from productivity.planned_blocks import list_planned_blocks, local_zone
 
 
 def test_missing_configuration_is_unavailable(monkeypatch):
@@ -16,6 +16,22 @@ def test_missing_configuration_is_unavailable(monkeypatch):
     result = asyncio.run(list_planned_blocks("2026-12-01"))
     assert result["status"] == "unavailable"
     assert "PRODUCTIVITY_APPLE_CALENDAR_MCP" in result["reason"]
+
+
+@pytest.mark.parametrize("system_zone", ["America/La_Paz", "Europe/Istanbul"])
+def test_local_zone_detects_system_zone_and_accepts_override(tmp_path, monkeypatch, system_zone):
+    localtime = tmp_path / "localtime"
+    localtime.symlink_to(tmp_path / "zoneinfo" / system_zone)
+    monkeypatch.setattr("productivity.planned_blocks.Path", lambda _: localtime)
+    monkeypatch.delenv("TZ", raising=False)
+
+    detected = local_zone().key
+    assert detected == system_zone
+
+    monkeypatch.setenv("TZ", "UTC")
+    override = local_zone().key
+    assert override == "UTC"
+    print(f"Detected system time zone: {detected}\nTZ override: {override}")
 
 
 def calendar_provider(tmp_path, monkeypatch, events, *, structured=True, is_error=False):
