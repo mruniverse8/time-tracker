@@ -125,7 +125,18 @@ async def _record_disruption(
         if existing:
             persisted = True
             persisted_status = existing['status']
-        event = checked_event(await call_calendar_tool('get_event', selector), moved_event_id, occurrence_start, calendar)
+        try:
+            payload = await call_calendar_tool('get_event', selector)
+        except Exception:
+            if not persisted:
+                with connection() as db:
+                    db.execute(
+                        'INSERT OR IGNORE INTO disruptions VALUES (?, ?, ?, ?)',
+                        (identifier, start.date().isoformat(), serialized, 'pending'),
+                    )
+                persisted = True
+            raise
+        event = checked_event(payload, moved_event_id, occurrence_start, calendar)
         with connection() as db:
             db.execute(
                 'INSERT OR IGNORE INTO disruptions VALUES (?, ?, ?, ?)',
