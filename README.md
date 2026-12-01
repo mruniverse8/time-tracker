@@ -35,9 +35,11 @@ The storage read interface for future reports is `productivity.storage.configure
 
 ## Generate a daily report
 
-Call `generate_daily_report` with `{"date": "2025-01-15"}`. The structured result contains `date` and `markdown`, with recorded minutes grouped by area and a daily total. A day without sessions reports zero recorded minutes. Every call reads the latest saved sessions, so calling again after logging time regenerates the report. The tool returns Markdown to Codex without saving a Markdown file. This report currently covers recorded work only; planned Calendar time is not included.
+Call `generate_daily_report` with `{"date": "2025-01-15"}`. The structured result contains `date` and `markdown`. Each call reads the current Calendar schedule and saved work sessions. Planned minutes follow blocks when they move, and overlapping planned minutes count once. Recorded minutes are grouped by area and total zero on a day without work sessions.
 
-The renderer is `productivity.daily_report.render_daily_report(work_date, sessions)`, separate from the server's record lookup so future planned-time sections can be composed there.
+Recorded schedule disruptions appear on the original day, even after the block moves. If Apple Calendar is unavailable, the report flags planned time as unavailable and still shows the SQLite-backed sections. The tool returns Markdown to Codex without saving a Markdown file.
+
+The renderer is `productivity.daily_report.render_daily_report(work_date, sessions, planned, disruptions)`.
 
 ## Planned daily workflow
 
