@@ -33,6 +33,12 @@ codex mcp add productivity --env PRODUCTIVITY_DB_PATH="$HOME/.local/share/produc
 
 The storage read interface for future reports is `productivity.storage.configured_store().list_work_sessions(start_date, end_date=None)`. It accepts Python `datetime.date` values and returns `WorkSession` records (`id`, `area`, `date`, `minutes`), ordered by date then ID. Both bounds are inclusive; omitting `end_date` reads one day. A reversed range raises `ValueError`.
 
+## Generate a daily report
+
+Call `generate_daily_report` with `{"date": "2025-01-15"}`. The structured result contains `date` and `markdown`, with recorded minutes grouped by area and a daily total. A day without sessions reports zero recorded minutes. Every call reads the latest saved sessions, so calling again after logging time regenerates the report. The tool returns Markdown to Codex without saving a Markdown file. This report currently covers recorded work only; planned Calendar time is not included.
+
+The renderer is `productivity.daily_report.render_daily_report(work_date, sessions)`, separate from the server's record lookup so future planned-time sections can be composed there.
+
 ## Planned daily workflow
 
 1. Review today's Calendar blocks and due reminders before you begin. Changes that overlap another event prompt a warning in Codex.
