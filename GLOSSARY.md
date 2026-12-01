@@ -48,7 +48,7 @@ A recorded accomplishment that can be included in a report.
 
 **Daily recap**
 
-An editable account of how a day went, in the user's own words. An account can describe interruptions, completed plans, or both.
+An optional, editable account of how a day went, in the user's own words. An account can describe interruptions, completed plans, or both.
 
 **Report regeneration**
 

@@ -39,7 +39,29 @@ Call `generate_daily_report` with `{"date": "2025-01-15"}`. The structured resul
 
 Recorded schedule disruptions appear on the original day, even after the block moves. If Apple Calendar is unavailable, the report flags planned time as unavailable and still shows the SQLite-backed sections. The tool returns Markdown to Codex without saving a Markdown file.
 
-The renderer is `productivity.daily_report.render_daily_report(work_date, sessions, planned, disruptions)`.
+## Save and review a daily recap
+
+Ask Codex to save a recap for a date in `YYYY-MM-DD` format. Use `save_daily_recap` with `date` and `text` to add or edit the recap, and `get_daily_recap` with `date` to read the current wording. The read tool returns `text: null` when the date has no recap.
+
+A recap is optional and can be saved on a day with no logged work or planned blocks. Editing a recap keeps the previous wording in SQLite. Regenerate the daily report to see the current recap, including when Apple Calendar is unavailable.
+
+### Try a recap in Codex
+
+From the repository directory, launch Codex with a disposable database and Calendar disabled. The command applies these settings to this launch only.
+
+```sh
+recap_test_db="$(mktemp -d)/productivity.sqlite3"
+codex \
+  -c 'mcp_servers.productivity.enabled=false' \
+  -c "mcp_servers.productivity_recap_test={command=\"$(pwd)/.venv/bin/python\",args=[\"-m\",\"productivity\"],env={PRODUCTIVITY_DB_PATH=\"$recap_test_db\",PRODUCTIVITY_CALENDAR=\"\"}}"
+```
+
+1. Ask the `productivity_recap_test` MCP to save “I planned to study but took an urgent call.” as the recap for `2026-12-01`.
+2. Ask for the daily report for `2026-12-01`. Check that it shows your recap and flags Calendar as unavailable.
+3. Ask to change the recap to “I took an urgent call and studied afterward.”
+4. Ask to regenerate the report. Check that it shows the edited wording once.
+
+To check persistence, exit Codex and run the `codex` command again from the same shell. Ask for the recap for `2026-12-01`.
 
 ## Planned daily workflow
 
