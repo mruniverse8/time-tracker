@@ -20,9 +20,18 @@ class WorkSessionListResult(TypedDict):
     sessions: list[WorkSessionResult]
 
 
+from productivity.disruptions import list_disruptions, record_disruption
 from productivity.planned_blocks import list_planned_blocks
 
 server = MCPServer("productivity")
+server.tool(
+    description="Record a disruption for an already moved block. Supply its original label and explicit ISO times; recurring blocks require occurrence_start. Annotates only the moved title and notes.",
+    structured_output=True,
+)(record_disruption)
+server.tool(
+    description="Review persisted disruptions by original YYYY-MM-DD date, including pending annotations.",
+    structured_output=True,
+)(list_disruptions)
 server.tool(
     description="Read timed productivity calendar blocks intersecting a local date (YYYY-MM-DD).",
     structured_output=True,
