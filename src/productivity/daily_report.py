@@ -13,6 +13,7 @@ def render_daily_report(
     sessions: Iterable[WorkSession],
     planned: dict[str, Any],
     disruptions: list[dict[str, Any]],
+    recap: str | None = None,
 ) -> str:
     minutes_by_area: dict[str, int] = defaultdict(int)
     for session in sessions:
@@ -48,12 +49,25 @@ def render_daily_report(
                 entry += f". {details}"
             lines.append(entry)
         lines.append("")
+    if recap is not None:
+        lines.extend(["## Daily recap", "", markdown_prose(recap), ""])
     return "\n".join(lines)
 
 
 def markdown_text(value: str) -> str:
     text = escape(" ".join(value.split()), quote=False)
     return re.sub(r"([\\`*_{}\[\]()#+!|>~-])", r"\\\1", text)
+
+
+def markdown_prose(value: str) -> str:
+    text = escape(value.replace("\r\n", "\n").replace("\r", "\n"), quote=False)
+    text = re.sub(r"([\\`*_{}\[\]()#+!|>~.=\-])", r"\\\1", text)
+    return re.sub(
+        r"^[ \t]+",
+        lambda match: "".join(f"&#{ord(character)};" for character in match[0]),
+        text,
+        flags=re.MULTILINE,
+    )
 
 
 def planned_minutes(blocks: Iterable[dict[str, Any]]) -> int:

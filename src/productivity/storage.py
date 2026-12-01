@@ -25,7 +25,46 @@ class WorkSessionStore:
             "id INTEGER PRIMARY KEY, area TEXT NOT NULL, "
             "date TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes > 0))"
         )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS daily_recap_revisions ("
+            "id INTEGER PRIMARY KEY, date TEXT NOT NULL, text TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS daily_recap_date_revision "
+            "ON daily_recap_revisions (date, id)"
+        )
         return connection
+
+    def save_daily_recap(self, work_date: date, text: str) -> str:
+        connection = self._connect()
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                current = connection.execute(
+                    "SELECT text FROM daily_recap_revisions "
+                    "WHERE date = ? ORDER BY id DESC LIMIT 1",
+                    (work_date.isoformat(),),
+                ).fetchone()
+                if current is None or current[0] != text:
+                    connection.execute(
+                        "INSERT INTO daily_recap_revisions (date, text) VALUES (?, ?)",
+                        (work_date.isoformat(), text),
+                    )
+            return text
+        finally:
+            connection.close()
+
+    def get_daily_recap(self, work_date: date) -> str | None:
+        connection = self._connect()
+        try:
+            current = connection.execute(
+                "SELECT text FROM daily_recap_revisions "
+                "WHERE date = ? ORDER BY id DESC LIMIT 1",
+                (work_date.isoformat(),),
+            ).fetchone()
+            return current[0] if current is not None else None
+        finally:
+            connection.close()
 
     def log_work_session(self, area: str, work_date: date, minutes: int) -> WorkSession:
         connection = self._connect()

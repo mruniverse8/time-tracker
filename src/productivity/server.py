@@ -28,6 +28,11 @@ class DailyReportResult(TypedDict):
     markdown: str
 
 
+class DailyRecapResult(TypedDict):
+    date: str
+    text: str | None
+
+
 server = MCPServer("productivity")
 server.tool(
     description="Record a disruption for an already moved block. Supply its original label and explicit ISO times; recurring blocks require occurrence_start. Annotates only the moved title and notes.",
@@ -73,15 +78,37 @@ def list_work_sessions(date: str) -> WorkSessionListResult:
 
 
 @server.tool()
-async def generate_daily_report(date: str) -> DailyReportResult:
-    """Generate Markdown for an explicit YYYY-MM-DD date from current planned blocks and work sessions."""
+def save_daily_recap(date: str, text: str) -> DailyRecapResult:
+    """Only on user request, save or edit their recap for a YYYY-MM-DD date, retaining prior wording."""
     work_date = parse_date(date)
-    sessions = configured_store().list_work_sessions(work_date)
-    planned = await list_planned_blocks(date)
-    disruptions = list_disruptions(date)["disruptions"]
+    if not text.strip():
+        raise ToolError("text must contain a recap")
+    saved = configured_store().save_daily_recap(work_date, text)
+    return {"date": work_date.isoformat(), "text": saved}
+
+
+@server.tool()
+def get_daily_recap(date: str) -> DailyRecapResult:
+    """Read the current recap for a YYYY-MM-DD date, or null text if none was saved."""
+    work_date = parse_date(date)
     return {
         "date": work_date.isoformat(),
-        "markdown": render_daily_report(work_date, sessions, planned, disruptions),
+        "text": configured_store().get_daily_recap(work_date),
+    }
+
+
+@server.tool()
+async def generate_daily_report(date: str) -> DailyReportResult:
+    """Generate Markdown for a YYYY-MM-DD date from current planned blocks, work sessions, disruptions, and recap."""
+    work_date = parse_date(date)
+    store = configured_store()
+    sessions = store.list_work_sessions(work_date)
+    planned = await list_planned_blocks(date)
+    disruptions = list_disruptions(date)["disruptions"]
+    recap = store.get_daily_recap(work_date)
+    return {
+        "date": work_date.isoformat(),
+        "markdown": render_daily_report(work_date, sessions, planned, disruptions, recap),
     }
 
 
