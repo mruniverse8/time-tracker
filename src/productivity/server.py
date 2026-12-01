@@ -6,6 +6,8 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import StrictInt
 
+from productivity.daily_report import render_daily_report
+from productivity.planned_blocks import list_planned_blocks
 from productivity.storage import configured_store
 
 
@@ -20,7 +22,10 @@ class WorkSessionListResult(TypedDict):
     sessions: list[WorkSessionResult]
 
 
-from productivity.planned_blocks import list_planned_blocks
+class DailyReportResult(TypedDict):
+    date: str
+    markdown: str
+
 
 server = MCPServer("productivity")
 server.tool(
@@ -56,6 +61,14 @@ def list_work_sessions(date: str) -> WorkSessionListResult:
             {**asdict(session), "date": session.date.isoformat()} for session in sessions
         ]
     }
+
+
+@server.tool()
+def generate_daily_report(date: str) -> DailyReportResult:
+    """Generate Markdown for an explicit YYYY-MM-DD date from current work sessions."""
+    work_date = parse_date(date)
+    sessions = configured_store().list_work_sessions(work_date)
+    return {"date": work_date.isoformat(), "markdown": render_daily_report(work_date, sessions)}
 
 
 def parse_date(value: str) -> calendar_date:
