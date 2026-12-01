@@ -7,6 +7,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import StrictInt
 
 from productivity.daily_report import render_daily_report
+from productivity.planned_blocks import list_planned_blocks
 from productivity.storage import configured_store
 
 
@@ -27,6 +28,10 @@ class DailyReportResult(TypedDict):
 
 
 server = MCPServer("productivity")
+server.tool(
+    description="Read timed productivity calendar blocks intersecting a local date (YYYY-MM-DD).",
+    structured_output=True,
+)(list_planned_blocks)
 
 
 @server.tool()
