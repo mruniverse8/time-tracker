@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.pstack/
+.env
+.env.*
+config.local.yaml
+/data/
+/reports/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
