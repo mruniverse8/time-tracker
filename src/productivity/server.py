@@ -1,6 +1,12 @@
 from mcp.server import MCPServer
 
+from productivity.planned_blocks import list_planned_blocks
+
 server = MCPServer("productivity")
+server.tool(
+    description="Read timed productivity calendar blocks intersecting a local date (YYYY-MM-DD).",
+    structured_output=True,
+)(list_planned_blocks)
 
 
 @server.tool()
