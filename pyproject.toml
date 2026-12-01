@@ -2,10 +2,10 @@
 name = "productivity"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["mcp==2.3.0", "pydantic==2.14.4"]
+dependencies = []
 
 [project.scripts]
-productivity-mcp = "productivity.server:main"
+time-tracker = "productivity.cli:main"
 
 [dependency-groups]
 dev = ["pytest==9.1.1"]

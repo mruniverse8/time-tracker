@@ -1,0 +1,168 @@
+import argparse
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+from dataclasses import asdict
+from datetime import date
+from pathlib import Path
+
+from productivity.daily_report import render_daily_report
+from productivity.disruptions import list_disruptions, mark_annotated, record_disruption
+from productivity.migration import backup
+from productivity.planned_blocks import planned_blocks
+from productivity.recap import update_planned_section
+from productivity.storage import configured_store
+
+
+def parse_date(value: str) -> date:
+    parsed = date.fromisoformat(value)
+    if parsed.isoformat() != value:
+        raise ValueError("Use a valid YYYY-MM-DD date")
+    return parsed
+
+
+def read_json(path: str) -> dict:
+    data = json.load(sys.stdin) if path == "-" else json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    return data
+
+
+def atomic_report(path: Path, markdown: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+        temporary = Path(staging) / path.name
+        temporary.write_text(markdown, encoding="utf-8")
+        os.replace(temporary, path)
+
+
+def process_report(store, day: date, snapshot: dict | None, *, update: bool = False, save: bool = False,
+                   refresh: bool = False) -> dict:
+    blocks = planned_blocks(day, snapshot) if snapshot is not None else None
+    issues = [] if snapshot is None else [
+        f"{item['name']}: {item['issue']}"
+        for item in snapshot["reminders"] if item.get("issue") and item["date"] == day.isoformat()
+    ]
+    warnings = []
+    if update and (blocks is None or issues):
+        warnings.append("Planned activities recap needs a fresh snapshot with unambiguous Reminder ranges")
+    if update and not warnings:
+        try:
+            recap = store.update_recap(day, lambda current: update_planned_section(current, blocks))
+        except ValueError as error:
+            warnings.append(str(error))
+            recap = store.get_daily_recap(day)
+    else:
+        recap = store.get_daily_recap(day)
+    markdown = render_daily_report(
+        day, store.list_work_sessions(day), blocks, list_disruptions(store, day), recap, issues
+    )
+    path = Path(os.environ.get("PRODUCTIVITY_REPORTS_DIR", "reports")) / f"{day.isoformat()}.md"
+    output = {"date": day.isoformat(), "markdown": markdown}
+    if warnings:
+        output["warnings"] = warnings
+    if save or (refresh and path.is_file()):
+        atomic_report(path, markdown)
+        output["saved_to"] = str(path)
+    return output
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog="time-tracker")
+    commands = root.add_subparsers(dest="command", required=True)
+    commands.add_parser("init", help="Create an explicitly requested empty database")
+    migrate = commands.add_parser("backup", help="Verify and copy an existing tracker database")
+    migrate.add_argument("source", type=Path)
+    migrate.add_argument("--pause-writes", action="store_true", help="Reserve the source write lock while copying")
+    log = commands.add_parser("log")
+    log.add_argument("date", type=parse_date)
+    log.add_argument("minutes", type=int)
+    log.add_argument("area")
+    commands.add_parser("sessions").add_argument("date", type=parse_date)
+    recap = commands.add_parser("recap")
+    recap.add_argument("date", type=parse_date)
+    recap.add_argument("--save")
+    report = commands.add_parser("report")
+    report.add_argument("date", type=parse_date)
+    report.add_argument("--reminders", help="JSON snapshot file from reminders.js list, or - for stdin")
+    report.add_argument("--save", action="store_true")
+    refresh = commands.add_parser("refresh")
+    refresh.add_argument("dates", nargs="*", type=parse_date)
+    refresh.add_argument("--change", help="JSON receipt from a verified Reminder write")
+    refresh.add_argument("--reminders", help="JSON snapshot file from reminders.js list, or - for stdin")
+    disrupt = commands.add_parser("interrupt")
+    disrupt.add_argument("label")
+    disrupt.add_argument("original_start")
+    disrupt.add_argument("original_end")
+    disrupt.add_argument("reason")
+    disrupt.add_argument("--details", default="")
+    disrupt.add_argument("--reminder-id")
+    commands.add_parser("interruptions").add_argument("date", type=parse_date)
+    commands.add_parser("pending").add_argument("reminder_id", nargs="?")
+    commands.add_parser("annotation-verified").add_argument("proof", help="JSON from calendar.js annotate")
+    return root
+
+
+def execute(args) -> dict:
+    store = configured_store()
+    command = args.command
+    if command == "init":
+        store.initialize()
+        return {"database": str(store.path.resolve())}
+    if command == "backup":
+        return backup(args.source.expanduser(), store.path, pause_writes=args.pause_writes)
+    if command == "log":
+        area = args.area.strip()
+        if not area or args.minutes <= 0:
+            raise ValueError("Enter an area and a positive whole number of minutes")
+        return asdict(store.log_work_session(area, args.date, args.minutes))
+    if command == "sessions":
+        return {"sessions": [asdict(session) for session in store.list_work_sessions(args.date)]}
+    if command == "recap":
+        if args.save is not None and not args.save.strip():
+            raise ValueError("Enter nonempty recap text")
+        text = (store.get_daily_recap(args.date) if args.save is None
+                else store.save_daily_recap(args.date, args.save))
+        return {"date": args.date, "text": text}
+    if command == "interrupt":
+        return record_disruption(store, args.label, args.original_start, args.original_end,
+                                 args.reason, args.details, args.reminder_id)
+    if command == "interruptions":
+        return {"date": args.date, "interruptions": list_disruptions(store, day=args.date)}
+    if command == "pending":
+        return {"interruptions": list_disruptions(store, reminder_id=args.reminder_id)}
+    if command == "annotation-verified":
+        return mark_annotated(store, read_json(args.proof))
+    snapshot = read_json(args.reminders) if args.reminders is not None else None
+    if command == "report":
+        return process_report(store, args.date, snapshot, save=args.save)
+    change = read_json(args.change) if args.change is not None else None
+    dates = set(args.dates)
+    changed_dates = set()
+    if change is not None:
+        if change.get("status") not in {"saved", "uncertain"} or not isinstance(change.get("affected_dates"), list):
+            raise ValueError("Expected a receipt from a verified Reminder write")
+        changed_dates.update(parse_date(day) for day in change["affected_dates"])
+    if not dates and not changed_dates:
+        raise ValueError("Supply an affected date or a Reminder write receipt")
+    errors = {}
+    reports = []
+    for day in sorted(dates | changed_dates):
+        try:
+            reports.append(process_report(store, day, snapshot, update=day in changed_dates, refresh=True))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            errors[day.isoformat()] = str(error)
+    return {"reports": reports, **({"errors": errors} if errors else {})}
+
+
+def main() -> None:
+    args = parser().parse_args()
+    try:
+        result = execute(args)
+    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError) as error:
+        raise SystemExit(str(error)) from error
+    print(json.dumps(result, default=str, ensure_ascii=False))
+    if result.get("errors"):
+        raise SystemExit(1)

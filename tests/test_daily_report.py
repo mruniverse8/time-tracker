@@ -1,187 +1,96 @@
-import asyncio
-import os
-import sys
-from datetime import date as Date
+import json
 
 import pytest
 
-from mcp import Client, StdioServerParameters
 
-from productivity.daily_report import render_daily_report
-from productivity.planned_blocks import list_planned_blocks
-
-from test_planned_blocks import calendar_provider, event
-
-
-@pytest.fixture(autouse=True)
-def isolated_calendar(monkeypatch):
-    monkeypatch.delenv("PRODUCTIVITY_CALENDAR", raising=False)
-    monkeypatch.delenv("PRODUCTIVITY_APPLE_CALENDAR_MCP", raising=False)
-
-
-def test_daily_report_uses_only_saved_sessions_even_with_calendar_configured(tmp_path, monkeypatch):
-    calls = calendar_provider(tmp_path, monkeypatch, [event()])
-
-    async def exercise_server():
-        server = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "productivity"],
-            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
-        )
-        async with asyncio.timeout(15):
-            async with Client(server) as client:
-                discovered = await client.list_tools()
-                tools = {tool.name for tool in discovered.tools}
-                assert "generate_daily_report" in tools
-                assert tools.isdisjoint({"list_planned_blocks", "record_disruption"})
-                for area, date, minutes in (
-                    ("Physics", "2025-01-15", 45),
-                    ("Calculus", "2025-01-15", 30),
-                    ("Physics", "2025-01-15", 15),
-                    ("Other day", "2025-01-16", 120),
-                ):
-                    result = await client.call_tool(
-                        "log_work_session", {"area": area, "date": date, "minutes": minutes}
-                    )
-                    assert not result.is_error
-                report = await client.call_tool("generate_daily_report", {"date": "2025-01-15"})
-                assert not report.is_error
-                assert report.structured_content == {
-                    "date": "2025-01-15",
-                    "markdown": (
-                        "# Daily report: 2025-01-15\n\n"
-                        "## Planned time\n\n"
-                        "Apple Calendar MCP is disabled. Planned time is unavailable.\n\n"
-                        "## Recorded productive time\n\n"
-                        "- Calculus: 30 minutes\n"
-                        "- Physics: 60 minutes\n\n"
-                        "**Total recorded: 90 minutes**\n"
-                    ),
-                }
-
-    asyncio.run(exercise_server())
-    assert not calls.exists()
+def test_daily_report_groups_saved_sessions_and_escapes_area(cli):
+    day = "2026-12-01"
+    cli("log", day, 30, "Physics")
+    cli("log", day, 15, "Physics")
+    cli("log", day, 20, "[Other] <script>")
+    cli("log", "2026-12-02", 99, "Tomorrow")
+    report = cli("report", day)["markdown"]
+    assert "Apple Reminders unavailable" in report
+    assert "Physics: 45 minutes" in report
+    assert "\\[Other\\] &lt;script&gt;: 20 minutes" in report
+    assert "Total recorded: 65 minutes" in report
+    assert "Tomorrow" not in report
 
 
-def test_daily_report_regenerates_empty_day_using_latest_sessions(tmp_path):
-    async def exercise_server():
-        server = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "productivity"],
-            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
-        )
-        async with asyncio.timeout(15):
-            async with Client(server) as client:
-                empty = await client.call_tool("generate_daily_report", {"date": "2025-01-15"})
-                assert not empty.is_error
-                assert empty.structured_content == {
-                    "date": "2025-01-15",
-                    "markdown": (
-                        "# Daily report: 2025-01-15\n\n"
-                        "## Planned time\n\n"
-                        "Apple Calendar MCP is disabled. Planned time is unavailable.\n\n"
-                        "## Recorded productive time\n\n"
-                        "No work sessions recorded.\n\n"
-                        "**Total recorded: 0 minutes**\n"
-                    ),
-                }
-                saved = await client.call_tool(
-                    "log_work_session", {"area": "Physics", "date": "2025-01-15", "minutes": 20}
-                )
-                assert not saved.is_error
-                regenerated = await client.call_tool("generate_daily_report", {"date": "2025-01-15"})
-                assert not regenerated.is_error
-                assert "- Physics: 20 minutes" in regenerated.structured_content["markdown"]
-                assert "**Total recorded: 20 minutes**" in regenerated.structured_content["markdown"]
-                assert "No work sessions recorded." not in regenerated.structured_content["markdown"]
-
-    asyncio.run(exercise_server())
+@pytest.mark.parametrize("day", ["20261201", "2026-02-30", "tomorrow"])
+def test_report_requires_an_explicit_date(cli, day):
+    cli("report", day, ok=False)
 
 
-def test_daily_report_preserves_area_names_as_safe_markdown_text(tmp_path):
-    async def exercise_server():
-        server = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "productivity"],
-            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
-        )
-        async with asyncio.timeout(15):
-            async with Client(server) as client:
-                for area in ("Study\n# Heading | [link](https://example.com) *bold* <b>&", "Physics"):
-                    result = await client.call_tool(
-                        "log_work_session", {"area": area, "date": "2025-01-15", "minutes": 10}
-                    )
-                    assert not result.is_error
-                report = await client.call_tool("generate_daily_report", {"date": "2025-01-15"})
-                assert not report.is_error
-                assert report.structured_content["markdown"] == (
-                    "# Daily report: 2025-01-15\n\n"
-                    "## Planned time\n\n"
-                    "Apple Calendar MCP is disabled. Planned time is unavailable.\n\n"
-                    "## Recorded productive time\n\n"
-                    "- Physics: 10 minutes\n"
-                    r"- Study \# Heading \| \[link\]\(https://example.com\) \*bold\* &lt;b&gt;&amp;: 10 minutes"
-                    "\n\n**Total recorded: 20 minutes**\n"
-                )
-
-    asyncio.run(exercise_server())
+def test_report_counts_union_and_completion_separate_from_work(cli, remind):
+    snapshot = {"reminders": [
+        remind("long", "2026-12-02T03:00:00Z", "2026-12-02T05:00:00Z", completed=True),
+        remind("overlap", "2026-12-02T03:30:00Z", "2026-12-02T06:30:00Z"),
+        {"id": "untimed", "start": None, "end": None, "name": "Untimed task"},
+    ]}
+    previous = cli("report", "2026-12-01", "--reminders", "-", data=snapshot)["markdown"]
+    next_day = cli("report", "2026-12-02", "--reminders", "-", data=snapshot)["markdown"]
+    assert "Total planned: 60 minutes" in previous
+    assert "Total planned: 150 minutes" in next_day
+    assert "23:00–24:00 long (complete)" in previous
+    assert "00:00–02:30 overlap (open)" in next_day
+    assert "Total recorded: 0 minutes" in next_day
+    assert "Untimed task" not in previous + next_day
 
 
-def test_daily_report_requires_valid_explicit_date_over_stdio(tmp_path):
-    async def exercise_server():
-        server = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "productivity"],
-            env={**os.environ, "PRODUCTIVITY_DB_PATH": str(tmp_path / "sessions.sqlite3")},
-        )
-        async with asyncio.timeout(15):
-            async with Client(server) as client:
-                for arguments in ({}, {"date": ""}, {"date": "2025-02-30"}, {"date": "20250115"}):
-                    result = await client.call_tool("generate_daily_report", arguments)
-                    assert result.is_error, arguments
-
-    asyncio.run(exercise_server())
-
-
-def render_report_with_calendar_fixture(date):
-    planned = asyncio.run(list_planned_blocks(date))
-    return render_daily_report(Date.fromisoformat(date), [], planned, [])
+def test_cross_date_move_refreshes_both_reports_and_only_existing_files(cli, remind, tmp_path):
+    source, destination = "2026-12-01", "2026-12-02"
+    before = {"reminders": [remind("read", "2026-12-01T13:00:00Z", "2026-12-01T14:00:00Z")]}
+    after = {"reminders": [remind("read", "2026-12-02T13:00:00Z", "2026-12-02T14:00:00Z")]}
+    saved = tmp_path / "reports" / (source + ".md")
+    cli("report", source, "--save", "--reminders", "-", data=before)
+    assert "Total planned: 60 minutes" in saved.read_text()
+    cli("recap", source, "--save", "Original prose.\n\n**Planned activities**\n- 09:00–10:00 read\n")
+    receipt = tmp_path / "change.json"
+    receipt.write_text(json.dumps({"status": "saved", "affected_dates": [source, destination]}))
+    result = cli("refresh", "--change", receipt, "--reminders", "-", data=after)
+    assert [report["date"] for report in result["reports"]] == [source, destination]
+    assert "Total planned: 0 minutes" in saved.read_text()
+    assert "Total planned: 60 minutes" in result["reports"][1]["markdown"]
+    assert not (saved.parent / (destination + ".md")).exists()
+    assert cli("recap", source)["text"] == "Original prose.\n\n**Planned activities**\n"
+    assert cli("recap", destination)["text"] == "**Planned activities**\n- 09:00–10:00 read\n"
 
 
-def test_daily_report_counts_union_of_clipped_planned_blocks(tmp_path, monkeypatch):
-    calendar_provider(tmp_path, monkeypatch, [
-        event(id="overnight", start="2026-11-30 23:00", end="2026-12-01 01:00"),
-        event(id="overlap", start="2026-12-01 00:30", end="2026-12-01 02:00"),
-        event(id="contained", start="2026-12-01 01:00", end="2026-12-01 01:30"),
-        event(id="late", start="2026-12-01 23:30", end="2026-12-02 01:00"),
-        event(id="all-day", all_day=True, start="2026-12-01", end="2026-12-02"),
-    ])
-
-    assert "**Total planned: 150 minutes**" in render_report_with_calendar_fixture("2026-12-01")
-
-
-def test_daily_report_regenerates_planned_minutes_after_block_moves(tmp_path, monkeypatch):
-    calendar_provider(tmp_path, monkeypatch, [event()])
-    original = render_report_with_calendar_fixture("2026-12-01")
-    assert "**Total planned: 60 minutes**" in original
-
-    calendar_provider(tmp_path, monkeypatch, [event(
-        start="2026-12-02 09:00", end="2026-12-02 10:00",
-    )])
-    regenerated = render_report_with_calendar_fixture("2026-12-01")
-    moved = render_report_with_calendar_fixture("2026-12-02")
-    assert "**Total planned: 0 minutes**" in regenerated
-    assert "**Total planned: 60 minutes**" in moved
-
-
-@pytest.mark.parametrize("date,start,end,minutes", [
-    ("2026-03-08", "2026-03-08 01:00", "2026-03-08 04:00", 120),
-    ("2026-11-01", "2026-11-01 00:00", "2026-11-01 03:00", 240),
+@pytest.mark.parametrize(("day", "start", "end", "minutes"), [
+    ("2026-03-08", "2026-03-08T06:30:00Z", "2026-03-08T08:30:00Z", 120),
+    ("2026-11-01", "2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z", 60),
+    ("2026-11-01", "2026-11-01T03:00:00Z", "2026-11-02T06:00:00Z", 1500),
 ])
-def test_daily_report_counts_elapsed_planned_minutes_across_dst(
-    tmp_path, monkeypatch, date, start, end, minutes,
-):
-    calendar_provider(tmp_path, monkeypatch, [event(start=start, end=end)])
+def test_report_counts_elapsed_minutes_across_dst(cli, remind, monkeypatch, day, start, end, minutes):
     monkeypatch.setenv("TZ", "America/New_York")
+    report = cli("report", day, "--reminders", "-", data={"reminders": [remind("dst", start, end)]})
+    assert f"Total planned: {minutes} minutes" in report["markdown"]
 
-    assert f"**Total planned: {minutes} minutes**" in render_report_with_calendar_fixture(date)
+
+def test_read_only_report_preserves_database_and_saved_report(tracker, tmp_path):
+    cli, db = tracker
+    cli("init")
+    cli("log", "2026-12-01", 30, "Writing")
+    cli("recap", "2026-12-01", "--save", "Notes")
+    cli("report", "2026-12-01", "--save")
+    saved = tmp_path / "reports" / "2026-12-01.md"
+    original = saved.read_bytes()
+    before = db.read_bytes()
+    assert "Total planned: 0 minutes" in cli(
+        "report", "2026-12-01", "--reminders", "-", data={"reminders": []}
+    )["markdown"]
+    assert db.read_bytes() == before
+    assert saved.read_bytes() == original
+
+
+def test_refresh_does_not_erase_recap_when_reminders_are_unavailable(cli, tmp_path):
+    day = "2026-12-01"
+    recap = "Notes\n\nPlanned activities\n\n09:00–10:00 Reading\n"
+    cli("recap", day, "--save", recap)
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps({"status": "saved", "affected_dates": [day]}))
+    refreshed = cli("refresh", "--change", receipt)["reports"][0]
+    assert refreshed["warnings"]
+    assert "Apple Reminders unavailable" in refreshed["markdown"]
+    assert cli("recap", day)["text"] == recap

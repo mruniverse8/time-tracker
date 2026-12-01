@@ -1,0 +1,191 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const {localSlot, readRange, reminderCommand} = require("../scripts/reminders.js");
+
+const fromRepo = file => fs.readFileSync(file, "utf8");
+const apple = eval(fromRepo("scripts/apple.js"));
+apple.withLock = action => action();
+apple.load = file => eval(fromRepo(file));
+
+let nextId;
+let reminders;
+let events;
+let calendarWritable;
+let failAfterCalendarWrite;
+let configured;
+
+function property(record, field, writable = false) {
+  const get = () => record[field];
+  if (!writable) return {get: () => get};
+  return {
+    get: () => get,
+    set: value => { record[field] = value; }
+  };
+}
+
+function referenceFor(record, mutable) {
+  const ref = {};
+  for (const field of Object.keys(record)) {
+    Object.defineProperty(ref, field, property(record, field, mutable.includes(field)));
+  }
+  return ref;
+}
+
+function reminderRef(row) {
+  return referenceFor(row, ["body", "completed", "dueDate"]);
+}
+
+function addFixtureReminder(props) {
+  const row = {id: "r" + nextId++, name: "", dueDate: null, body: "", completed: false, ...props};
+  reminders.push(row);
+  return row;
+}
+
+function eventRef(row) {
+  return referenceFor(row, ["summary", "description", "startDate", "endDate"]);
+}
+
+function eventRow(props) {
+  return {uid: "e" + nextId++, description: "", recurrence: "", alldayEvent: false, ...props};
+}
+
+function collection(read, push) {
+  const getter = () => read();
+  getter.push = push;
+  return getter;
+}
+
+global.Application = path => {
+  if (path.endsWith("Reminders.app")) {
+    return {
+      lists: () => [{
+        id: () => "reminders", name: () => "Reminders",
+        reminders: collection(() => reminders.map(reminderRef), addFixtureReminder)
+      }],
+      Reminder: props => props
+    };
+  }
+  assert(path.endsWith("Calendar.app"));
+  return {
+    calendars: () => [{
+      calendarIdentifier: () => "work", name: () => "Work", writable: () => calendarWritable,
+      events: collection(() => events.map(eventRef), props => {
+        events.push(eventRow(props));
+        if (failAfterCalendarWrite) throw new Error("Calendar write response lost");
+      })
+    }],
+    Event: props => props
+  };
+};
+
+const calendar = apple.load("scripts/calendar-core.js")(apple);
+const reminder = (...args) => reminderCommand(args, apple);
+const day = "2026-12-01";
+const nextDay = "2026-12-02";
+
+function reset() {
+  nextId = 1;
+  reminders = [];
+  events = [];
+  calendarWritable = true;
+  failAfterCalendarWrite = false;
+  configured = null;
+  apple.settings = () => configured;
+}
+
+reset();
+const create = ["add", day, "09:00", "10:00", "Read"];
+const first = reminder(...create).saved[0].reminder;
+assert.equal(reminder(...create).saved[0].reminder.id, first.id);
+assert.equal(reminders.length, 1);
+assert.throws(() => reminder("add", day, "09:00", "09:30", "Read"), /different time range/);
+const closed = reminder("complete", first.id).reminder;
+assert(closed.completed);
+reminders[0].body = "Keep this note.\n9:00–10:00 a.m.\nKeep this line too.";
+const move = ["move", first.id, first.start, first.end, nextDay, "23:30", "00:30"];
+const moved = reminder(...move);
+assert.equal(moved.reminder.id, first.id);
+assert(moved.reminder.completed);
+assert(moved.reminder.notes.startsWith("Keep this note.\n"));
+assert(moved.reminder.notes.endsWith("\nKeep this line too."));
+assert.deepEqual(moved.affected_dates, [day, nextDay, "2026-12-03"]);
+assert.deepEqual(reminder(...move).affected_dates, moved.affected_dates);
+assert.equal(reminder("list", "2026-12-03").reminders[0].id, first.id);
+assert.equal(reminder("list", day).reminders.length, 0);
+addFixtureReminder({name: "Read", body: "9:00–10:00 a.m.", dueDate: new Date(first.start)});
+addFixtureReminder({name: "Read", body: "9:00–10:00 a.m.", dueDate: new Date(first.start)});
+assert.throws(() => reminder(...create), /Ambiguous match/);
+assert.throws(() => reminder("add", day, "09:00", "10:00", "New", "09:00", "09:30", "New"), /Conflicting end times/);
+assert.equal(reminder("add", day, "09:30", "10:30", "Conflict").status, "conflict");
+
+reset();
+const original = reminder(...create).saved[0].reminder;
+const target = localSlot(nextDay, "11:00", "12:00");
+reminders[0].body = "Time Tracker: " + target.start + " / " + target.end;
+assert.match(reminder("get", original.id).issue, /disagree/);
+const recovered = reminder("move", original.id, original.start, original.end, nextDay, "11:00", "12:00");
+assert.equal(recovered.reminder.start, target.start);
+assert.deepEqual(recovered.affected_dates, [day, nextDay]);
+
+reset();
+configured = {calendar_id: "work"};
+const manuallyCreated = eventRow({
+  summary: "Manual meeting", description: "Human notes",
+  startDate: new Date(localSlot(day, "09:30", "10:30").start),
+  endDate: new Date(localSlot(day, "09:30", "10:30").end)
+});
+events.push(manuallyCreated);
+const manualBefore = JSON.stringify(manuallyCreated);
+const conflict = reminder(...create);
+assert.equal(conflict.status, "conflict");
+assert.equal(conflict.calendar.conflicts[0].id, manuallyCreated.uid);
+assert.equal(reminders.length, 0);
+failAfterCalendarWrite = true;
+const partial = reminder("add", "--allow-conflict", ...create.slice(1));
+assert.equal(partial.status, "saved");
+const stored = partial.saved[0];
+assert.equal(stored.calendar.status, "pending");
+assert.equal(reminders.length, 1);
+assert.equal(events.length, 2);
+const mirrorID = events[1].uid;
+failAfterCalendarWrite = false;
+const changed = reminder("move", stored.reminder.id, stored.reminder.start, stored.reminder.end, nextDay, "13:00", "14:00");
+assert.equal(changed.calendar.event.id, mirrorID);
+assert.equal(calendar.sync("work", reminder("get", stored.reminder.id)).event.id, mirrorID);
+assert.equal(events.length, 2);
+assert.equal(JSON.stringify(manuallyCreated), manualBefore);
+
+events[1].description += "\nExisting event prose";
+function annotation(id, reason) {
+  return {
+    id: id.repeat(64), reminder_id: stored.reminder.id, original_label: stored.reminder.name,
+    original_start: stored.reminder.start, original_end: stored.reminder.end, reason, details: "Notes"
+  };
+}
+const personCalled = annotation("a", "Call");
+const secondInterruption = annotation("b", "Delivery");
+calendar.annotate("work", personCalled);
+calendar.annotate("work", personCalled);
+const updated = calendar.annotate("work", secondInterruption).event;
+assert.equal(updated.title, "⚠️ Read");
+assert.match(updated.notes, /Existing event prose/);
+assert.equal(updated.notes.match(/⚠️ Interruption/g).length, 2);
+assert.equal(updated.notes.match(/time-tracker-interruption/g).length, 2);
+assert.equal(updated.start, changed.reminder.start);
+assert.equal(updated.end, changed.reminder.end);
+assert.equal(JSON.stringify(manuallyCreated), manualBefore);
+
+events[1].recurrence = "FREQ=DAILY";
+const recurringBefore = JSON.stringify(events[1]);
+assert.throws(() => calendar.annotate("work", annotation("c", "Call")), /recurring/);
+assert.throws(() => calendar.sync("work", changed.reminder), /recurring/);
+assert.equal(JSON.stringify(events[1]), recurringBefore);
+events[1].recurrence = "";
+calendarWritable = false;
+assert.throws(() => calendar.sync("work", changed.reminder), /writable/);
+
+process.env.TZ = "America/New_York";
+assert.throws(() => localSlot("2026-11-01", "01:30", "03:00"), /ambiguous/);
+assert.throws(() => localSlot("2026-03-08", "02:30", "03:30"), /missing/);
+const late = readRange("Before\n1:30–2:30 a.m.\nAfter", new Date("2026-11-01T06:30:00Z"));
+assert.equal(late.end, "2026-11-01T07:30:00.000Z");

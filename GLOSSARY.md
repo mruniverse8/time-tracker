@@ -10,7 +10,11 @@ A project, subject, or other activity used to group productive work.
 
 **Planned time**
 
-Time reserved in timed blocks on the productivity calendar. Overlapping minutes count once.
+Time reserved by timed Apple Reminders. Overlapping minutes count once.
+
+**Planned activity**
+
+A task with a time range stored in Apple Reminders. It can be mirrored to Apple Calendar.
 
 **Planned block**
 

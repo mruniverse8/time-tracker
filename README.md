@@ -1,82 +1,49 @@
-# Personal productivity MCP
+# Time Tracker
 
-A local productivity server for Codex that stores recorded work time in SQLite.
+Use `$time-tracker` in Codex from this repository to plan activities in Apple Reminders and keep local work records. The skill runs Apple scripts and the SQLite CLI directly. Calendar mirroring is optional.
 
-**Apple Calendar MCP is disabled in this release.** The Time Tracker skill and productivity server leave Apple Calendar untouched, even if a provider is configured. You can still log work, review saved records, write daily recaps, and generate daily reports.
+## Set up
 
-## Run the connection check
-
-Install Python 3.12 or newer and `uv`. From the repository directory, set up the environment and register the server with Codex.
+Install macOS, Python 3.12 or newer, and `uv`. Run from the repo root.
 
 ```sh
 uv sync --locked
-codex mcp add productivity -- "$(pwd)/.venv/bin/python" -m productivity
+/usr/bin/osascript -l JavaScript scripts/reminders.js lists
 ```
 
-Open a fresh Codex conversation and ask it to call `connection_check` on the `productivity` server. The tool returns `{"status":"ok"}`. Codex starts the server as a local process and sends MCP messages over its standard input and output, called stdio.
+On first use, macOS may ask for permission to control Reminders. Allow the request for the app that runs the command. Review it in **System Settings → Privacy & Security → Automation**. Use the same host app for setup and subsequent requests. The default list is named **Reminders**. Use `--list-id ID` before the command to target a separate list during testing.
 
-Run the same discovery and call with `uv run --locked pytest`. If Codex cannot start the server, check that `codex mcp get productivity` points to this checkout's Python environment.
-
-## Log and review work sessions
-
-Ask Codex to call `log_work_session` with an area, a date in `YYYY-MM-DD` format, and a positive whole number of minutes. For example:
-
-```json
-{"area": "Machine learning", "date": "2025-01-15", "minutes": 45}
-```
-
-The tool returns the saved session's `id`, `area`, `date`, and `minutes`. Backdated entries are supported. Call `list_work_sessions` with `{"date": "2025-01-15"}` to receive `{"sessions": [...]}` for that day; days without records return an empty list. Each log call creates a separate session. Logging time never completes or changes an Apple reminder.
-
-Sessions persist in `~/.local/share/productivity/productivity.sqlite3` across server restarts. Set `PRODUCTIVITY_DB_PATH` to a different SQLite file when registering the server; parent directories are created automatically:
+For an existing tracker, pause writes to the old integration, then verify and copy its database.
 
 ```sh
-codex mcp add productivity --env PRODUCTIVITY_DB_PATH="$HOME/.local/share/productivity/productivity.sqlite3" -- "$(pwd)/.venv/bin/python" -m productivity
+uv run --locked time-tracker backup "$HOME/.local/share/productivity/productivity.sqlite3" --pause-writes
 ```
 
-The storage read interface for future reports is `productivity.storage.configured_store().list_work_sessions(start_date, end_date=None)`. It accepts Python `datetime.date` values and returns `WorkSession` records (`id`, `area`, `date`, `minutes`), ordered by date then ID. Both bounds are inclusive; omitting `end_date` reads one day. A reversed range raises `ValueError`.
+The command holds the source database write lock during the copy, checks SQLite integrity and compares work-session, recap-revision, interruption, and pending-annotation counts. It copies to Git-ignored `data/productivity.sqlite3` and keeps the original database. The CLI reports a setup error when its database is absent. To start a new tracker intentionally, run `uv run --locked time-tracker init`. Set `PRODUCTIVITY_DB_PATH` to use a disposable database.
 
-## Use the Time Tracker skill
+## Use the skill
 
-Run Codex from this checkout and start with `$time-tracker` followed by what you want to do. The skill selects the matching tool on the `productivity` server.
+- `$time-tracker Schedule reading from 9 to 10 tomorrow.`
+- `$time-tracker Move reading to Friday from 2 to 3.`
+- `$time-tracker Mark reading complete and log 45 minutes under Physics.`
+- `$time-tracker Record that an urgent call interrupted the original reading slot.`
+- `$time-tracker Generate and save today's report.`
 
-- `$time-tracker Log 25 minutes under ML today.`
-- `$time-tracker What did I log yesterday?`
-- `$time-tracker Generate today's daily report.`
+Reports group recorded minutes by area and count overlaps in planned time once. Reminders show completion separately. The CLI preserves recap revisions and refreshes existing daily Markdown files in `reports/` after verified changes. Set `PRODUCTIVITY_REPORTS_DIR` to use a different directory. A read-only report leaves SQLite and saved reports untouched.
 
-The skill resolves relative dates in your local time zone. Logging is optional. Each log request adds a session, and reports count saved sessions only.
+## Optional Calendar setup
 
-## Generate a daily report
-
-Ask Codex to generate a report, or call `generate_daily_report` with `{"date": "2025-01-15"}`. The tool returns the date and Markdown. It groups recorded minutes by area, shows zero recorded minutes for a day without work sessions, and includes the current recap and any saved disruptions for that date.
-
-The planned-time section says Apple Calendar MCP is disabled. Ask Codex to save the Markdown to a file if you want a copy.
-
-## Save and review a daily recap
-
-Ask Codex to save a recap for a date in `YYYY-MM-DD` format. Use `save_daily_recap` with `date` and `text` to add or edit the recap, and `get_daily_recap` with `date` to read the current wording. The read tool returns `text: null` when the date has no recap.
-
-A recap is optional and can be saved on a day with no logged work. Editing a recap keeps the previous wording in SQLite. Regenerate the daily report to see the current recap.
-
-### Try a recap in Codex
-
-From the repository directory, launch Codex with a disposable database. The command applies these settings to this launch only.
+Run `/usr/bin/osascript -l JavaScript scripts/calendar.js list` and allow the separate macOS Automation request for **Calendar**. In Calendar, create a disposable writable calendar with a name beginning with `Time Tracker Test `. Select a separate writable calendar for mirrors. Use the stable IDs returned by `list`.
 
 ```sh
-recap_test_db="$(mktemp -d)/productivity.sqlite3"
-codex \
-  -c 'mcp_servers.productivity.enabled=false' \
-  -c "mcp_servers.productivity_recap_test={command=\"$(pwd)/.venv/bin/python\",args=[\"-m\",\"productivity\"],env={PRODUCTIVITY_DB_PATH=\"$recap_test_db\"}}"
+probe_token="$(openssl rand -hex 32)"
+/usr/bin/osascript -l JavaScript scripts/calendar.js setup DEST_ID TEST_ID "$probe_token" \
+  2027-01-15T13:00:00.000Z 2027-01-15T14:00:00.000Z \
+  2027-01-16T13:00:00.000Z 2027-01-16T14:00:00.000Z
 ```
 
-1. Ask the `productivity_recap_test` MCP to save “I planned to study but took an urgent call.” as the recap for `2026-12-01`.
-2. Ask for the daily report for `2026-12-01`. Check that it includes your recap and marks Calendar MCP as disabled.
-3. Ask to change the recap to “I took an urgent call and studied afterward.”
-4. Ask to regenerate the report. Check that it shows the edited wording once.
+Choose two free slots on the disposable calendar. Setup must create, read, move, and annotate a linked test event before it writes Git-ignored `data/calendar.json`. After a successful test, you can remove the disposable calendar in Calendar. If discovery fails to return a stable ID or the probe fails, Calendar stays unavailable and the Reminders workflow remains available.
 
-To check persistence, exit Codex and run the `codex` command again from the same shell. Ask for the recap for `2026-12-01`.
+The selected calendar's timed events are checked for overlap, including events created directly in Calendar. Calendar scripting can return series masters in place of expanded occurrences. For each timed recurring series that could overlap, review the occurrence in Calendar before accepting the conflict check. Calendar writes affect only nonrecurring mirrors linked by Reminder ID. Use `calendar.js status` to check setup.
 
-## Future Apple Calendar integration
-
-Reading planned blocks, creating or moving Calendar events, and annotating moved events are reserved for a future iteration. The current MCP exposes neither planned-block reads nor disruption recording. The [Calendar design decision](docs/adr/0002-report-from-the-current-calendar.md) describes how planned time and disruptions would work with an enabled provider.
-
-Weekly priorities remain a future workflow for turning agreed plans into Calendar blocks and Reminders tasks.
+See the [skill command reference](.agents/skills/time-tracker/SKILL.md) for direct Apple and SQLite commands. Run `uv run --locked pytest` for the local suite. Install Node.js to include the Apple-script fixture tests.

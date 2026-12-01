@@ -1,5 +1,4 @@
-from productivity.server import main
-
+from productivity.cli import main
 
 if __name__ == "__main__":
     main()

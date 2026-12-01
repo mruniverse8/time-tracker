@@ -1,0 +1,337 @@
+if (typeof ObjC !== "undefined") ObjC.import("Foundation");
+
+function run(args) {
+  const source = $.NSString.stringWithContentsOfFileEncodingError("scripts/apple.js", $.NSUTF8StringEncoding, null);
+  const apple = eval(ObjC.unwrap(source));
+  return JSON.stringify(reminderCommand(args, apple));
+}
+
+function reminderCommand(args, apple) {
+  const fields = args.slice();
+  let listId;
+  if (fields[0] === "--list-id") {
+    fields.shift();
+    listId = fields.shift();
+    if (!listId) throw new Error("A list ID is required");
+  }
+  const app = Application("/System/Applications/Reminders.app");
+  const [action, ...raw] = fields;
+  if (action === "lists" && raw.length === 0) {
+    return app.lists().map(list => ({id: list.id(), name: list.name()}));
+  }
+  const list = unique(app.lists().filter(item => listId ? item.id() === listId : item.name() === "Reminders"),
+    "Reminders list");
+  const allowConflict = raw[0] === "--allow-conflict";
+  const params = allowConflict ? raw.slice(1) : raw;
+
+  if (action === "list" && params.length <= 2) {
+    const [first, last = first] = params;
+    if (first) {
+      checkedDay(first);
+      checkedDay(last);
+      if (last < first) throw new Error("The last date must be on or after the first");
+    }
+    const start = first ? midnight(first) : null;
+    const end = last ? midnight(nextDay(last)) : null;
+    const reminders = readReminders(list).map(item => item.record).filter(record =>
+      !first || (record.start ? record.start < end && record.end > start :
+        record.date && record.date >= first && record.date <= last));
+    return first ? {from: first, to: last, reminders} : {reminders};
+  }
+  if (action === "get" && params.length === 1) return findReminder(list, params[0]).record;
+  if (action === "add" && params.length >= 4 && (params.length - 1) % 3 === 0) {
+    const [day, ...tasks] = params;
+    const slots = [];
+    for (let i = 0; i < tasks.length; i += 3) {
+      const [start, end, title] = tasks.slice(i, i + 3);
+      if (!title.trim()) throw new Error("Enter an activity title");
+      const slot = {...localSlot(day, start, end), name: title.trim()};
+      if (!slots.some(item => sameSlot(item, slot))) slots.push(slot);
+    }
+    return apple.withLock(() => addReminders(app, list, slots, allowConflict, apple));
+  }
+  if (action === "move" && params.length === 6) {
+    const [id, expectedStart, expectedEnd, day, start, end] = params;
+    const slot = localSlot(day, start, end);
+    return apple.withLock(() => moveReminder(list, id, apple.interval(expectedStart, expectedEnd), slot, allowConflict, apple));
+  }
+  if (action === "complete" && params.length === 1) {
+    return apple.withLock(() => {
+      const {reference, record} = findReminder(list, params[0]);
+      if (!record.completed) reference.completed = true;
+      const saved = findReminder(list, record.id).record;
+      if (!saved.completed) throw new Error("Could not verify completion of " + record.id);
+      return {status: "saved", reminder: saved, affected_dates: affectedDates(saved)};
+    });
+  }
+  throw new Error("Use lists, list [FROM [TO]], get ID, add DATE START END TITLE [...], move ID EXPECTED_START EXPECTED_END DATE START END, or complete ID");
+}
+
+const clockPattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+const rangePattern = /^(\s*)(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?\s*[-–—]\s*(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?(\s*)$/i;
+const encodedRange = /^Time Tracker: (\S+) \/ (\S+)$/;
+
+function localDate(date) {
+  const year = String(date.getFullYear()).padStart(4, "0");
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return year + "-" + month + "-" + day;
+}
+
+function localClock(date) {
+  return String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+}
+
+function checkedDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || localDate(new Date(day + "T12:00:00")) !== day) {
+    throw new Error("Enter a valid date in YYYY-MM-DD format");
+  }
+}
+
+function nextDay(day) {
+  const next = new Date(day + "T00:00:00Z");
+  next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
+}
+
+function midnight(day) {
+  return new Date(day + "T00:00:00").toISOString();
+}
+
+function localTimes(day, clock) {
+  const nominal = new Date(day + "T" + clock + ":00Z").getTime();
+  const offsets = new Set([-36, 0, 36].map(hours =>
+    new Date(nominal + hours * 3600000).getTimezoneOffset()));
+  return [...offsets].map(offset => new Date(nominal + offset * 60000))
+    .filter(value => localDate(value) === day && localClock(value) === clock)
+    .sort((a, b) => a - b);
+}
+
+function localSlot(day, start, end) {
+  checkedDay(day);
+  if (!clockPattern.test(start) || !clockPattern.test(end) || start === end) {
+    throw new Error("Enter distinct start and end times in 24-hour HH:MM format");
+  }
+  const starts = localTimes(day, start);
+  const ends = localTimes(end < start ? nextDay(day) : day, end);
+  if (starts.length !== 1 || ends.length !== 1) {
+    throw new Error("The local time is missing or ambiguous because of a clock change");
+  }
+  return {start: starts[0].toISOString(), end: ends[0].toISOString()};
+}
+
+function formatRange(start, end) {
+  function formatTime(time) {
+    const [hour, minute] = time.split(":");
+    return (Number(hour) % 12 || 12) + ":" + minute;
+  }
+  const startPeriod = start < "12:00" ? "a.m." : "p.m.";
+  const endPeriod = end < "12:00" ? "a.m." : "p.m.";
+  const startSuffix = startPeriod === endPeriod ? "" : " " + startPeriod;
+  return formatTime(start) + startSuffix + "–" + formatTime(end) + " " + endPeriod;
+}
+
+function legacyClock(value, period) {
+  const [hour, minute] = value.split(":").map(Number);
+  if (minute > 59 || hour > (period ? 12 : 23) || (period && !hour)) return null;
+  const normalized = period ? hour % 12 + (period[0].toLowerCase() === "p" ? 12 : 0) : hour;
+  return String(normalized).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
+}
+
+function readRange(notes, due) {
+  const matches = [];
+  const lines = notes.split(/(\r\n|\n|\r)/);
+  for (let index = 0; index < lines.length; index += 2) {
+    const encoded = lines[index].match(encodedRange);
+    if (encoded) {
+      const [, start, end] = encoded;
+      if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)) ||
+          new Date(start).toISOString() !== start || new Date(end).toISOString() !== end || end <= start) {
+        return {issue: "Invalid Time Tracker range in reminder notes"};
+      }
+      matches.push({start, end, index});
+      continue;
+    }
+    const legacy = lines[index].match(rangePattern);
+    if (!legacy || !due) continue;
+    const [, , from, fromPeriod, to, toPeriod] = legacy;
+    let startClock = legacyClock(from, fromPeriod || toPeriod);
+    const dueClock = localClock(due);
+    if (!fromPeriod && startClock !== dueClock && legacyClock(from, dueClock < "12:00" ? "a" : "p") === dueClock) {
+      startClock = dueClock;
+    }
+    const endClock = legacyClock(to, toPeriod || fromPeriod);
+    if (startClock !== dueClock || !endClock || endClock === startClock) continue;
+    const day = localDate(due);
+    const ends = localTimes(endClock < startClock ? nextDay(day) : day, endClock).filter(end => end > due);
+    if (ends.length) matches.push({start: due.toISOString(), end: ends[0].toISOString(), index});
+  }
+  if (matches.length > 1) return {issue: "More than one range matches the reminder notes"};
+  const match = matches[0];
+  if (match && (!due || match.start !== due.toISOString())) {
+    return {issue: "The time range and due time disagree", storedRange: match};
+  }
+  return match || {};
+}
+
+function readReminder(reference) {
+  const due = reference.dueDate();
+  const notes = reference.body() || "";
+  const range = readRange(notes, due);
+  const record = {
+    id: reference.id(), name: reference.name(), notes, completed: reference.completed(),
+    due: due ? due.toISOString() : null, date: due ? localDate(due) : null,
+    start: range.start || null, end: range.end || null
+  };
+  if (range.issue) record.issue = range.issue;
+  return {reference, record, range};
+}
+
+function readReminders(list) {
+  return list.reminders().map(readReminder).sort((a, b) =>
+    (a.record.due || "").localeCompare(b.record.due || "") || a.record.id.localeCompare(b.record.id));
+}
+
+function unique(items, label) {
+  if (items.length > 1) throw new Error("Ambiguous match for " + label);
+  if (!items.length) throw new Error("Could not find " + label);
+  return items[0];
+}
+
+function findReminder(list, id) {
+  const result = unique(list.reminders().filter(reference => reference.id() === id), "reminder " + id);
+  return readReminder(result);
+}
+
+function sameSlot(left, right) {
+  return left.name === right.name && left.start === right.start && left.end === right.end;
+}
+
+function storedSlot(records, slot, ignoredId) {
+  const matches = records.filter(record => record.id !== ignoredId && record.name === slot.name && record.due === slot.start);
+  if (!matches.length) return null;
+  const match = unique(matches, slot.name + " at " + slot.start);
+  if (!sameSlot(match, slot)) throw new Error("The existing reminder has a different time range: " + slot.name);
+  return match;
+}
+
+function checkConflicts(slots, records, ignoredIds, allow, apple, useCalendar) {
+  const byReminder = slots.flatMap(slot => records.filter(record =>
+    record.start && !ignoredIds.includes(record.id) && apple.overlaps(slot, record)));
+  const withinRequest = slots.filter((slot, index) => slots.slice(0, index).some(other => apple.overlaps(slot, other)));
+  let calendar = {status: "unavailable"};
+  if (useCalendar) {
+    try {
+      const configured = apple.settings();
+      if (configured) {
+        calendar = apple.load("scripts/calendar-core.js")(apple).conflicts(configured.calendar_id, slots, ignoredIds);
+      }
+    } catch (error) {
+      calendar = {status: "unavailable", reason: String(error)};
+    }
+  }
+  const found = {reminders: byReminder, requested: withinRequest, calendar};
+  if (!allow && (byReminder.length || withinRequest.length || (calendar.conflicts || []).length)) {
+    return {status: "conflict", ...found};
+  }
+  return null;
+}
+
+function mirror(record, apple, useCalendar, allowConflict) {
+  if (!useCalendar) return {status: "unavailable"};
+  try {
+    const configured = apple.settings();
+    if (!configured) return {status: "unavailable"};
+    return apple.load("scripts/calendar-core.js")(apple).sync(configured.calendar_id, record, allowConflict);
+  } catch (error) {
+    return {status: "pending", reminder_id: record.id, reason: String(error)};
+  }
+}
+
+function rangeNote(slot) {
+  const start = localClock(new Date(slot.start));
+  const end = localClock(new Date(slot.end));
+  return end > start ? formatRange(start, end) : encodedNote(slot);
+}
+
+function encodedNote(slot) {
+  return "Time Tracker: " + slot.start + " / " + slot.end;
+}
+
+function affectedDates(record) {
+  if (!record.start) return record.date ? [record.date] : [];
+  const days = [];
+  const last = localDate(new Date(Date.parse(record.end) - 1));
+  for (let day = localDate(new Date(record.start)); day <= last; day = nextDay(day)) days.push(day);
+  return days;
+}
+
+function addReminders(app, list, slots, allowConflict, apple) {
+  const existing = readReminders(list).map(item => item.record);
+  const found = slots.map(slot => storedSlot(existing, slot));
+  const useCalendar = list.name() === "Reminders";
+  const pending = slots.filter((_, index) => !found[index]);
+  const pairs = [];
+  for (const slot of slots) {
+    if (pairs.some(other => other.name === slot.name && other.start === slot.start)) {
+      throw new Error("Conflicting end times for " + slot.name + " at " + slot.start);
+    }
+    pairs.push(slot);
+  }
+  const conflict = checkConflicts(pending, existing, [], allowConflict, apple, useCalendar);
+  if (conflict) return conflict;
+
+  const saved = [];
+  for (const slot of slots) {
+    try {
+      let record = storedSlot(readReminders(list).map(item => item.record), slot);
+      if (!record) {
+        list.reminders.push(app.Reminder({name: slot.name, dueDate: new Date(slot.start), body: rangeNote(slot)}));
+        record = storedSlot(readReminders(list).map(item => item.record), slot);
+        if (!record) throw new Error("Could not verify " + slot.name);
+      }
+      saved.push({reminder: record, calendar: mirror(record, apple, useCalendar, allowConflict)});
+    } catch (error) {
+      return {status: "uncertain", saved, affected_dates: collectDates(saved), reason: String(error)};
+    }
+  }
+  return {status: "saved", saved, affected_dates: collectDates(saved)};
+}
+
+function collectDates(saved) {
+  return [...new Set(saved.flatMap(result => affectedDates(result.reminder)))].sort();
+}
+
+function moveReminder(list, id, expected, slot, allowConflict, apple) {
+  const {reference, record, range} = findReminder(list, id);
+  const target = {...slot, name: record.name};
+  const useCalendar = list.name() === "Reminders";
+  const existing = readReminders(list).map(item => item.record);
+  if (storedSlot(existing, target, id)) throw new Error("A different reminder already occupies the exact destination");
+  if (sameSlot(record, target)) {
+    return {status: "saved", reminder: record, calendar: mirror(record, apple, useCalendar, allowConflict),
+      affected_dates: [...new Set([...affectedDates(expected), ...affectedDates(record)])].sort()};
+  }
+  const recovered = range.storedRange && sameSlot({...range.storedRange, name: record.name}, target);
+  if ((!record.start && !recovered) || record.due !== expected.start || (!recovered && record.end !== expected.end)) {
+    throw new Error("Reminder has changed or lacks a unique time range. Read it again before moving");
+  }
+  const conflict = checkConflicts([target], existing, [id], allowConflict, apple, useCalendar);
+  if (conflict) return conflict;
+  const original = affectedDates(expected);
+  const lines = record.notes.split(/(\r\n|\n|\r)/);
+  const index = recovered ? range.storedRange.index : range.index;
+  lines[index] = encodedNote(target);
+  const notes = lines.join("");
+  if (!recovered) reference.body = notes;
+  reference.dueDate = new Date(target.start);
+  const saved = findReminder(list, id).record;
+  if (!sameSlot(saved, target) || saved.notes !== notes || saved.completed !== record.completed) {
+    throw new Error("The move could not be verified. Read the original ID and inspect the destination before retrying");
+  }
+  return {status: "saved", reminder: saved, calendar: mirror(saved, apple, useCalendar, allowConflict),
+    affected_dates: [...new Set([...original, ...affectedDates(saved)])].sort()};
+}
+
+if (typeof module !== "undefined") module.exports = {affectedDates, localSlot, readRange, reminderCommand};
+reminderCommand;
