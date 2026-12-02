@@ -127,6 +127,13 @@ class WorkSessionStore:
                 saved.append(OriginalBlock(**row))
         return saved
 
+    def list_original_blocks(self) -> list[OriginalBlock]:
+        with self.connect() as db:
+            if not table_exists(db, "original_blocks"):
+                return []
+            rows = db.execute("SELECT * FROM original_blocks ORDER BY start, reminder_id").fetchall()
+        return [OriginalBlock(**row) for row in rows]
+
 
 def table_exists(db: sqlite3.Connection, name: str) -> bool:
     return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
