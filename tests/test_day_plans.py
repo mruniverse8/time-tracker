@@ -19,7 +19,7 @@ def test_preview_names_new_areas_then_approval_teaches_the_topic(tracker):
         {"start": "10:00", "end": "11:00", "title": "Read proof", "area": "Math", "topic": "Analysis"},
     ]}
 
-    preview = preview_day_plan(store, day, draft)
+    preview = cli("plan-preview", day, "-", data=draft)
     assert preview["status"] == "ready"
     assert preview["new_areas"] == ["Math"]
     assert preview["blocks"][0]["area"] == "ML"
@@ -28,7 +28,7 @@ def test_preview_names_new_areas_then_approval_teaches_the_topic(tracker):
     assert "Analysis" in preview["markdown"]
     assert database.read_bytes() == original
 
-    approved = approve_day_plan(store, preview)
+    approved = cli("plan-approve", "-", data=preview)
     assert approved["status"] == "approved"
     assert approved["blocks"][1]["area"] == "Math"
     assert approve_day_plan(store, preview) == approved

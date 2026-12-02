@@ -8,11 +8,13 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
+from productivity.areas import area_catalog
 from productivity.daily_report import render_daily_report
 from productivity.disruptions import list_disruptions, mark_annotated, record_disruption
 from productivity.migration import backup
 from productivity.period_reports import Period, render_period, report_time
 from productivity.planned_blocks import planned_blocks, timestamp
+from productivity.planning import approve_day_plan, preview_day_plan
 from productivity.recap import update_planned_section
 from productivity.storage import OriginalBlock, configured_store
 
@@ -106,6 +108,11 @@ def parser() -> argparse.ArgumentParser:
     log.add_argument("date", type=parse_date)
     log.add_argument("minutes", type=int)
     log.add_argument("area")
+    preview = commands.add_parser("plan-preview", help="Preview a day plan and suggest areas without saving it")
+    preview.add_argument("date", type=parse_date)
+    preview.add_argument("draft", help="Day plan JSON file, or - for stdin")
+    approve = commands.add_parser("plan-approve", help="Accept a reviewed day plan and its named areas")
+    approve.add_argument("preview", help="Reviewed preview JSON file, or - for stdin")
     commands.add_parser("sessions").add_argument("date", type=parse_date)
     recap = commands.add_parser("recap")
     recap.add_argument("date", type=parse_date)
@@ -149,7 +156,12 @@ def execute(args) -> dict:
         area = args.area.strip()
         if not area or args.minutes <= 0:
             raise ValueError("Enter an area and a positive whole number of minutes")
+        area = area_catalog(store).named(area) or area
         return asdict(store.log_work_session(area, args.date, args.minutes))
+    if command == "plan-preview":
+        return preview_day_plan(store, args.date, read_json(args.draft))
+    if command == "plan-approve":
+        return approve_day_plan(store, read_json(args.preview))
     if command == "sessions":
         return {"sessions": [asdict(session) for session in store.list_work_sessions(args.date)]}
     if command == "recap":
