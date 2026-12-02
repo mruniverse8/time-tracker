@@ -6,13 +6,23 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+DISRUPTIONS_SCHEMA = (
+    "CREATE TABLE disruptions (id TEXT PRIMARY KEY, original_date TEXT NOT NULL, "
+    "payload TEXT NOT NULL, status TEXT NOT NULL)"
+)
+
+ORIGINAL_BLOCKS_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS original_blocks (reminder_id TEXT PRIMARY KEY, "
+    "area TEXT NOT NULL, title TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL CHECK (end > start))"
+)
+
 SCHEMA = (
     "CREATE TABLE work_sessions (id INTEGER PRIMARY KEY, area TEXT NOT NULL, "
     "date TEXT NOT NULL, minutes INTEGER NOT NULL CHECK (minutes > 0))",
     "CREATE TABLE daily_recap_revisions (id INTEGER PRIMARY KEY, date TEXT NOT NULL, text TEXT NOT NULL)",
     "CREATE INDEX daily_recap_date_revision ON daily_recap_revisions (date, id)",
-    "CREATE TABLE disruptions (id TEXT PRIMARY KEY, original_date TEXT NOT NULL, "
-    "payload TEXT NOT NULL, status TEXT NOT NULL)",
+    DISRUPTIONS_SCHEMA,
+    ORIGINAL_BLOCKS_SCHEMA,
 )
 
 
@@ -22,6 +32,15 @@ class WorkSession:
     area: str
     date: date
     minutes: int
+
+
+@dataclass(frozen=True)
+class OriginalBlock:
+    reminder_id: str
+    area: str
+    title: str
+    start: str
+    end: str
 
 
 class WorkSessionStore:
@@ -90,6 +109,23 @@ class WorkSessionStore:
                 (start_date.isoformat(), end_date.isoformat()),
             ).fetchall()
         return [WorkSession(row["id"], row["area"], date.fromisoformat(row["date"]), row["minutes"]) for row in rows]
+
+    def record_original_blocks(self, blocks: list[OriginalBlock]) -> list[OriginalBlock]:
+        if not blocks:
+            return []
+        saved = []
+        with self.connect(write=True) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(ORIGINAL_BLOCKS_SCHEMA)
+            for block in blocks:
+                db.execute(
+                    "INSERT INTO original_blocks (reminder_id, area, title, start, end) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(reminder_id) DO NOTHING",
+                    (block.reminder_id, block.area, block.title, block.start, block.end),
+                )
+                row = db.execute("SELECT * FROM original_blocks WHERE reminder_id = ?", (block.reminder_id,)).fetchone()
+                saved.append(OriginalBlock(**row))
+        return saved
 
 
 def table_exists(db: sqlite3.Connection, name: str) -> bool:

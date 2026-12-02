@@ -12,6 +12,7 @@ let reminders;
 let events;
 let calendarWritable;
 let failAfterCalendarWrite;
+let failAfterReminderWrite;
 let configured;
 
 function property(record, field, writable = false) {
@@ -38,6 +39,7 @@ function reminderRef(row) {
 function addFixtureReminder(props) {
   const row = {id: "r" + nextId++, name: "", dueDate: null, body: "", completed: false, ...props};
   reminders.push(row);
+  if (failAfterReminderWrite) throw new Error("Reminder write response lost");
   return row;
 }
 
@@ -89,6 +91,7 @@ function reset() {
   events = [];
   calendarWritable = true;
   failAfterCalendarWrite = false;
+  failAfterReminderWrite = false;
   configured = null;
   apple.settings = () => configured;
 }
@@ -117,6 +120,31 @@ addFixtureReminder({name: "Read", body: "9:00–10:00 a.m.", dueDate: new Date(f
 assert.throws(() => reminder(...create), /Ambiguous match/);
 assert.throws(() => reminder("add", day, "09:00", "10:00", "New", "09:00", "09:30", "New"), /Conflicting end times/);
 assert.equal(reminder("add", day, "09:30", "10:30", "Conflict").status, "conflict");
+
+reset();
+const legacy = reminder(...create).saved[0].reminder;
+assert.equal(reminder("get", legacy.id).original_plan, undefined);
+assert.throws(() => reminder("add", "--area", "ML", ...create.slice(1)), /original plan/);
+const tagged = ["add", "--area", "ML", day, "10:00", "11:30", "Train a model"];
+failAfterReminderWrite = true;
+const uncertain = reminder(...tagged);
+assert.equal(uncertain.status, "uncertain");
+assert.deepEqual(uncertain.saved, []);
+failAfterReminderWrite = false;
+const taggedSaved = reminder(...tagged).saved[0].reminder;
+assert.deepEqual(taggedSaved.original_plan, {
+  area: "ML", title: "Train a model",
+  start: "2026-12-01T14:00:00.000Z", end: "2026-12-01T15:30:00.000Z"
+});
+assert.deepEqual(reminder("get", taggedSaved.id), taggedSaved);
+assert.equal(reminders.length, 2);
+assert.equal(reminder(...tagged).saved[0].reminder.id, taggedSaved.id);
+const taggedMoved = reminder("move", taggedSaved.id, taggedSaved.start, taggedSaved.end, nextDay, "12:00", "13:30");
+assert.deepEqual(taggedMoved.reminder.original_plan, taggedSaved.original_plan);
+const newlyScheduled = reminder(...tagged).saved[0].reminder;
+assert.notEqual(newlyScheduled.id, taggedSaved.id);
+assert.equal(newlyScheduled.start, taggedSaved.start);
+assert.equal(reminders.length, 3);
 
 reset();
 const original = reminder(...create).saved[0].reminder;

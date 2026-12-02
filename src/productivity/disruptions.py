@@ -4,7 +4,7 @@ import re
 from datetime import date, datetime, timezone
 
 from productivity.planned_blocks import local_datetime, local_zone
-from productivity.storage import SCHEMA, WorkSessionStore, table_exists
+from productivity.storage import DISRUPTIONS_SCHEMA, WorkSessionStore, table_exists
 
 
 def original_time(value: str) -> datetime:
@@ -52,7 +52,7 @@ def record_disruption(
     with store.connect(write=True) as db:
         db.execute("BEGIN IMMEDIATE")
         if not table_exists(db, "disruptions"):
-            db.execute(SCHEMA[-1])
+            db.execute(DISRUPTIONS_SCHEMA)
         db.execute(
             "INSERT OR IGNORE INTO disruptions VALUES (?, ?, ?, ?)",
             (identifier, start.date().isoformat(), json.dumps(data), "pending" if reminder_id else "recorded"),

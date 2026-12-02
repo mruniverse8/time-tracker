@@ -94,3 +94,43 @@ def test_refresh_does_not_erase_recap_when_reminders_are_unavailable(cli, tmp_pa
     assert refreshed["warnings"]
     assert "Apple Reminders unavailable" in refreshed["markdown"]
     assert cli("recap", day)["text"] == recap
+
+
+def test_refresh_keeps_first_verified_original_plan_across_retries(cli, remind, tmp_path):
+    day = "2026-12-01"
+    cli("log", day, 30, "ML")
+    metadata = {
+        "area": "ML", "title": 'Train "baseline"',
+        "start": "2026-12-01T14:00:00.000Z", "end": "2026-12-01T15:30:00.000Z",
+    }
+    reminder = remind("r1", metadata["start"], metadata["end"], metadata["title"])
+    reminder["original_plan"] = metadata
+    receipt = tmp_path / "change.json"
+    receipt.write_text(json.dumps({
+        "status": "uncertain", "affected_dates": [], "saved": [], "reminder": reminder,
+    }))
+    result = cli("refresh", day, "--change", receipt, "--reminders", "-", data={"reminders": [reminder]})
+    assert "original_blocks" not in result
+
+    invalid = {**reminder, "original_plan": {**metadata, "area": "Wrong area"}}
+    receipt.write_text(json.dumps({
+        "status": "saved", "affected_dates": [], "saved": [{"reminder": invalid}],
+    }))
+    assert "must include affected dates" in cli("refresh", day, "--change", receipt, ok=False).stderr
+    receipt.write_text(json.dumps({
+        "status": "saved", "affected_dates": [day],
+        "saved": [{"reminder": reminder, "calendar": {"status": "pending"}}],
+    }))
+    cli("refresh", "--change", receipt, "--reminders", tmp_path / "missing.json", ok=False)
+    expected = {
+        "reminder_id": "r1", "area": "ML", "title": 'Train "baseline"',
+        "start": "2026-12-01T14:00:00+00:00", "end": "2026-12-01T15:30:00+00:00",
+    }
+    reminder["start"] = metadata["start"] = "2026-12-02T16:00:00.000Z"
+    reminder["end"] = metadata["end"] = "2026-12-02T17:30:00.000Z"
+    receipt.write_text(json.dumps({
+        "status": "saved", "affected_dates": ["2026-12-02"], "saved": [{"reminder": reminder}],
+    }))
+    assert cli("refresh", "--change", receipt)["original_blocks"] == [expected]
+    assert cli("refresh", "--change", receipt)["original_blocks"] == [expected]
+    assert cli("sessions", day)["sessions"][0]["minutes"] == 30

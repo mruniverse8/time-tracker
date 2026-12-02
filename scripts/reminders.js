@@ -39,8 +39,16 @@ function reminderCommand(args, apple) {
     return first ? {from: first, to: last, reminders} : {reminders};
   }
   if (action === "get" && params.length === 1) return findReminder(list, params[0]).record;
-  if (action === "add" && params.length >= 4 && (params.length - 1) % 3 === 0) {
-    const [day, ...tasks] = params;
+  if (action === "add") {
+    const tagged = params[0] === "--area";
+    const area = tagged && params[1] ? params[1].trim() : null;
+    const [day, ...tasks] = tagged ? params.slice(2) : params;
+    if (tagged && (!area || tasks.length !== 3)) {
+      throw new Error("Use add [--allow-conflict] --area AREA DATE START END TITLE");
+    }
+    if (!day || !tasks.length || tasks.length % 3 !== 0) {
+      throw new Error("Use add [--allow-conflict] DATE START END TITLE [...]");
+    }
     const slots = [];
     for (let i = 0; i < tasks.length; i += 3) {
       const [start, end, title] = tasks.slice(i, i + 3);
@@ -48,7 +56,7 @@ function reminderCommand(args, apple) {
       const slot = {...localSlot(day, start, end), name: title.trim()};
       if (!slots.some(item => sameSlot(item, slot))) slots.push(slot);
     }
-    return apple.withLock(() => addReminders(app, list, slots, allowConflict, apple));
+    return apple.withLock(() => addReminders(app, list, slots, area, allowConflict, apple));
   }
   if (action === "move" && params.length === 6) {
     const [id, expectedStart, expectedEnd, day, start, end] = params;
@@ -70,6 +78,7 @@ function reminderCommand(args, apple) {
 const clockPattern = /^([01]\d|2[0-3]):[0-5]\d$/;
 const rangePattern = /^(\s*)(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?\s*[-–—]\s*(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?(\s*)$/i;
 const encodedRange = /^Time Tracker: (\S+) \/ (\S+)$/;
+const originalPrefix = "Time Tracker original plan: ";
 
 function localDate(date) {
   const year = String(date.getFullYear()).padStart(4, "0");
@@ -138,6 +147,11 @@ function legacyClock(value, period) {
   return String(normalized).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
 }
 
+function validRange(start, end) {
+  return Number.isFinite(Date.parse(start)) && Number.isFinite(Date.parse(end)) &&
+    new Date(start).toISOString() === start && new Date(end).toISOString() === end && end > start;
+}
+
 function readRange(notes, due) {
   const matches = [];
   const lines = notes.split(/(\r\n|\n|\r)/);
@@ -145,8 +159,7 @@ function readRange(notes, due) {
     const encoded = lines[index].match(encodedRange);
     if (encoded) {
       const [, start, end] = encoded;
-      if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)) ||
-          new Date(start).toISOString() !== start || new Date(end).toISOString() !== end || end <= start) {
+      if (!validRange(start, end)) {
         return {issue: "Invalid Time Tracker range in reminder notes"};
       }
       matches.push({start, end, index});
@@ -174,6 +187,19 @@ function readRange(notes, due) {
   return match || {};
 }
 
+function readOriginalPlan(notes) {
+  const lines = notes.split(/\r\n|\n|\r/).filter(line => line.startsWith(originalPrefix));
+  if (lines.length !== 1) return null;
+  try {
+    const {area, title, start, end} = JSON.parse(lines[0].slice(originalPrefix.length));
+    if (typeof area === "string" && area.trim() && typeof title === "string" && title.trim() &&
+        validRange(start, end)) return {area, title, start, end};
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+  }
+  return null;
+}
+
 function readReminder(reference) {
   const due = reference.dueDate();
   const notes = reference.body() || "";
@@ -184,6 +210,8 @@ function readReminder(reference) {
     start: range.start || null, end: range.end || null
   };
   if (range.issue) record.issue = range.issue;
+  const originalPlan = readOriginalPlan(notes);
+  if (originalPlan) record.original_plan = originalPlan;
   return {reference, record, range};
 }
 
@@ -266,9 +294,22 @@ function affectedDates(record) {
   return days;
 }
 
-function addReminders(app, list, slots, allowConflict, apple) {
+function storedAddSlot(records, slot, area) {
+  const match = storedSlot(records, slot);
+  if (!match || !area) return match;
+  const plan = match.original_plan;
+  if (!plan || plan.title !== slot.name || plan.start !== slot.start || plan.end !== slot.end) {
+    throw new Error("The existing Reminder has no matching original plan: " + slot.name);
+  }
+  if (plan.area !== area) {
+    throw new Error("The original plan belongs to " + plan.area + ": " + slot.name);
+  }
+  return match;
+}
+
+function addReminders(app, list, slots, area, allowConflict, apple) {
   const existing = readReminders(list).map(item => item.record);
-  const found = slots.map(slot => storedSlot(existing, slot));
+  const found = slots.map(slot => storedAddSlot(existing, slot, area));
   const useCalendar = list.name() === "Reminders";
   const pending = slots.filter((_, index) => !found[index]);
   const pairs = [];
@@ -284,12 +325,15 @@ function addReminders(app, list, slots, allowConflict, apple) {
   const saved = [];
   for (const slot of slots) {
     try {
-      let record = storedSlot(readReminders(list).map(item => item.record), slot);
+      let record = storedAddSlot(readReminders(list).map(item => item.record), slot, area);
       if (!record) {
-        list.reminders.push(app.Reminder({name: slot.name, dueDate: new Date(slot.start), body: rangeNote(slot)}));
-        record = storedSlot(readReminders(list).map(item => item.record), slot);
-        if (!record) throw new Error("Could not verify " + slot.name);
+        const {name, start, end} = slot;
+        let body = rangeNote(slot);
+        if (area) body += "\n" + originalPrefix + JSON.stringify({area, title: name, start, end});
+        list.reminders.push(app.Reminder({name, dueDate: new Date(start), body}));
+        record = storedAddSlot(readReminders(list).map(item => item.record), slot, area);
       }
+      if (!record || (area && !record.id)) throw new Error("Could not verify " + slot.name);
       saved.push({reminder: record, calendar: mirror(record, apple, useCalendar, allowConflict)});
     } catch (error) {
       return {status: "uncertain", saved, affected_dates: collectDates(saved), reason: String(error)};

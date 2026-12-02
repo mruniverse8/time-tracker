@@ -11,9 +11,9 @@ from pathlib import Path
 from productivity.daily_report import render_daily_report
 from productivity.disruptions import list_disruptions, mark_annotated, record_disruption
 from productivity.migration import backup
-from productivity.planned_blocks import planned_blocks
+from productivity.planned_blocks import planned_blocks, timestamp
 from productivity.recap import update_planned_section
-from productivity.storage import configured_store
+from productivity.storage import OriginalBlock, configured_store
 
 
 def parse_date(value: str) -> date:
@@ -36,6 +36,27 @@ def atomic_report(path: Path, markdown: str) -> None:
         temporary = Path(staging) / path.name
         temporary.write_text(markdown, encoding="utf-8")
         os.replace(temporary, path)
+
+
+def verified_original_blocks(change: dict) -> list[OriginalBlock]:
+    reminders = [result["reminder"] for result in change.get("saved", [])]
+    if change["status"] == "saved" and "reminder" in change:
+        reminders.append(change["reminder"])
+    blocks = []
+    for reminder in reminders:
+        if not isinstance(reminder, dict):
+            raise ValueError("Expected a verified Reminder in the save receipt")
+        plan = reminder.get("original_plan")
+        if plan is None:
+            continue
+        reminder_id, area, title = reminder["id"], plan["area"], plan["title"]
+        if not all(isinstance(value, str) and value.strip() for value in (reminder_id, area, title)):
+            raise ValueError("Expected a Reminder ID, area, and title in the original plan")
+        start, end = timestamp(plan["start"]), timestamp(plan["end"])
+        if end <= start:
+            raise ValueError("Expected an increasing original time range")
+        blocks.append(OriginalBlock(reminder_id, area, title, start.isoformat(), end.isoformat()))
+    return blocks
 
 
 def process_report(store, day: date, snapshot: dict | None, *, update: bool = False, save: bool = False,
@@ -135,18 +156,24 @@ def execute(args) -> dict:
         return {"interruptions": list_disruptions(store, reminder_id=args.reminder_id)}
     if command == "annotation-verified":
         return mark_annotated(store, read_json(args.proof))
-    snapshot = read_json(args.reminders) if args.reminders is not None else None
     if command == "report":
+        snapshot = read_json(args.reminders) if args.reminders is not None else None
         return process_report(store, args.date, snapshot, save=args.save)
     change = read_json(args.change) if args.change is not None else None
     dates = set(args.dates)
     changed_dates = set()
+    verified_blocks = []
     if change is not None:
         if change.get("status") not in {"saved", "uncertain"} or not isinstance(change.get("affected_dates"), list):
             raise ValueError("Expected a receipt from a verified Reminder write")
         changed_dates.update(parse_date(day) for day in change["affected_dates"])
+        verified_blocks = verified_original_blocks(change)
+        if verified_blocks and not changed_dates:
+            raise ValueError("A verified Reminder save must include affected dates")
     if not dates and not changed_dates:
         raise ValueError("Supply an affected date or a Reminder write receipt")
+    original_blocks = store.record_original_blocks(verified_blocks)
+    snapshot = read_json(args.reminders) if args.reminders is not None else None
     errors = {}
     reports = []
     for day in sorted(dates | changed_dates):
@@ -154,7 +181,12 @@ def execute(args) -> dict:
             reports.append(process_report(store, day, snapshot, update=day in changed_dates, refresh=True))
         except (OSError, ValueError, sqlite3.Error) as error:
             errors[day.isoformat()] = str(error)
-    return {"reports": reports, **({"errors": errors} if errors else {})}
+    output = {"reports": reports}
+    if original_blocks:
+        output["original_blocks"] = [asdict(block) for block in original_blocks]
+    if errors:
+        output["errors"] = errors
+    return output
 
 
 def main() -> None:
