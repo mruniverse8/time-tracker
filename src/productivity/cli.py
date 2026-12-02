@@ -8,6 +8,7 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
+from productivity.achievements import list_achievements, record_achievement
 from productivity.areas import area_catalog
 from productivity.daily_report import render_daily_report
 from productivity.disruptions import list_disruptions, mark_annotated, record_disruption
@@ -113,6 +114,12 @@ def parser() -> argparse.ArgumentParser:
     preview.add_argument("draft", help="Day plan JSON file, or - for stdin")
     approve = commands.add_parser("plan-approve", help="Accept a reviewed day plan and its named areas")
     approve.add_argument("preview", help="Reviewed preview JSON file, or - for stdin")
+    achievement = commands.add_parser("achievement", help="Record a dated accomplishment")
+    achievement.add_argument("date", type=parse_date)
+    achievement.add_argument("description")
+    achievement.add_argument("--area", action="append", default=[])
+    achievement.add_argument("--topic")
+    achievement.add_argument("--topic-only", action="store_true", help="Use the topic by itself")
     commands.add_parser("sessions").add_argument("date", type=parse_date)
     recap = commands.add_parser("recap")
     recap.add_argument("date", type=parse_date)
@@ -162,6 +169,9 @@ def execute(args) -> dict:
         return preview_day_plan(store, args.date, read_json(args.draft))
     if command == "plan-approve":
         return approve_day_plan(store, read_json(args.preview))
+    if command == "achievement":
+        return record_achievement(store, args.date, args.description, areas=args.area,
+                                  topic=args.topic, topic_only=args.topic_only)
     if command == "sessions":
         return {"sessions": [asdict(session) for session in store.list_work_sessions(args.date)]}
     if command == "recap":
@@ -186,8 +196,11 @@ def execute(args) -> dict:
         monthly = command == "monthly"
         period = Period.month(args.date) if monthly else Period.week(args.date)
         snapshot = read_json(args.reminders) if args.reminders is not None else None
-        markdown = render_period(period, report_time(args.as_of), store.list_original_blocks(),
-                                 store.list_work_sessions(period.first, period.last), snapshot, monthly=monthly)
+        markdown = render_period(
+            period, report_time(args.as_of), store.list_original_blocks(),
+            store.list_work_sessions(period.first, period.last), snapshot, monthly=monthly,
+            achievements=list_achievements(store, period.first, period.last),
+        )
         result = {"from": period.first, "to": period.last, "markdown": markdown}
         if args.save:
             directory = Path(os.environ.get("PRODUCTIVITY_REPORTS_DIR", "reports"))

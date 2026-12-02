@@ -196,7 +196,8 @@ def subtotal_row(label: str, comparison: Comparison) -> str:
 
 
 def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
-                  sessions: list[WorkSession], snapshot: dict | None, *, monthly: bool) -> str:
+                  sessions: list[WorkSession], snapshot: dict | None, *, monthly: bool,
+                  achievements: list[dict]) -> str:
     unverified = unverified_blocks(period, blocks, snapshot)
     comparison = compare(period, as_of, blocks, sessions, unverified)
     full = compare(period, midnight(period.stop), blocks, sessions, unverified)
@@ -232,5 +233,17 @@ def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
         for block in sorted(uncategorized, key=lambda item: item.start):
             day = block.start.astimezone(LA_PAZ).date()
             lines.append(f"- {day_label(day)} · {markdown_text(block.title)}")
+        lines.append("")
+    if achievements:
+        lines.extend(["### Achievements", ""])
+        for achievement in achievements:
+            day = date.fromisoformat(achievement["date"])
+            labels = [day_label(day)]
+            if achievement["areas"]:
+                labels.append(", ".join(map(markdown_text, achievement["areas"])))
+            if achievement["topic"]:
+                labels.append(markdown_text(achievement["topic"]))
+            labels.append(markdown_text(achievement["description"]))
+            lines.append("- " + " · ".join(labels))
         lines.append("")
     return "\n".join(lines)

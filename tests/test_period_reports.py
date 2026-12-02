@@ -92,3 +92,26 @@ def test_monthly_in_progress_folds_shared_minutes_into_the_week_once(cli, tmp_pa
     assert "| December 7 to 13 | 2h | 0h | −2h |" in report
     assert "| December 28 to 31 | 0h | 0h | 0h |" in report
     assert "**Original planned time for the full month** · 4h" in report
+
+
+def test_achievements_appear_by_date_in_both_reports_without_logging_time(cli):
+    draft = {"blocks": [{
+        "start": "09:00", "end": "10:00", "title": "Study", "area": "ML", "topic": "RL",
+    }]}
+    preview = cli("plan-preview", "2026-12-09", "-", data=draft)
+    cli("plan-approve", "-", data=preview)
+    saved = cli("achievement", "2026-12-09", "Finished Homework 1", "--topic", "RL")
+    assert saved["areas"] == ["ML"]
+    cli("achievement", "2026-12-12", "Submitted the group project", "--area", "ML", "--area", "Writing")
+    cli("achievement", "2026-12-14", "Started Homework 2", "--topic", "RL")
+    cli("achievement", "2027-01-02", "January activity", "--area", "ML")
+
+    weekly = cli("weekly", "2026-12-09", "--as-of", "2027-02-01")["markdown"]
+    monthly = cli("monthly", "2026-12", "--as-of", "2027-02-01")["markdown"]
+    for report in (weekly, monthly):
+        assert "December 9 · ML · RL · Finished Homework 1" in report
+        assert "December 12 · ML, Writing · Submitted the group project" in report
+        assert "January activity" not in report
+        assert "| **Total** | **0h** | **0h** | **0h** |" in report
+    assert "Started Homework 2" not in weekly
+    assert "December 14 · ML · RL · Started Homework 2" in monthly
