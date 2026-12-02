@@ -11,7 +11,10 @@ from pathlib import Path
 from productivity.achievements import list_achievements, record_achievement
 from productivity.areas import area_catalog
 from productivity.daily_report import render_daily_report
-from productivity.disruptions import list_disruptions, mark_annotated, record_disruption
+from productivity.disruptions import (
+    correct_original_block, list_disruptions, list_period_disruptions, mark_annotated,
+    record_disruption, record_schedule_change,
+)
 from productivity.migration import backup
 from productivity.period_reports import Period, render_period, report_time
 from productivity.planned_blocks import planned_blocks, timestamp
@@ -145,6 +148,10 @@ def parser() -> argparse.ArgumentParser:
     disrupt.add_argument("reason")
     disrupt.add_argument("--details", default="")
     disrupt.add_argument("--reminder-id")
+    correct = commands.add_parser("correct-original", help="Correct the original time range of a verified block")
+    correct.add_argument("reminder_id")
+    correct.add_argument("start", metavar="ORIGINAL_START")
+    correct.add_argument("end", metavar="ORIGINAL_END")
     commands.add_parser("interruptions").add_argument("date", type=parse_date)
     commands.add_parser("pending").add_argument("reminder_id", nargs="?")
     commands.add_parser("annotation-verified").add_argument("proof", help="JSON from calendar.js annotate")
@@ -183,6 +190,8 @@ def execute(args) -> dict:
     if command == "interrupt":
         return record_disruption(store, args.label, args.original_start, args.original_end,
                                  args.reason, args.details, args.reminder_id)
+    if command == "correct-original":
+        return asdict(correct_original_block(store, args.reminder_id, args.start, args.end))
     if command == "interruptions":
         return {"date": args.date, "interruptions": list_disruptions(store, day=args.date)}
     if command == "pending":
@@ -200,6 +209,7 @@ def execute(args) -> dict:
             period, report_time(args.as_of), store.list_original_blocks(),
             store.list_work_sessions(period.first, period.last), snapshot, monthly=monthly,
             achievements=list_achievements(store, period.first, period.last),
+            disruptions=list_period_disruptions(store, period.first, period.last),
         )
         result = {"from": period.first, "to": period.last, "markdown": markdown}
         if args.save:
@@ -223,6 +233,7 @@ def execute(args) -> dict:
     if not dates and not changed_dates:
         raise ValueError("Supply an affected date or a Reminder write receipt")
     original_blocks = store.record_original_blocks(verified_blocks)
+    schedule_change = record_schedule_change(store, change) if change is not None else None
     snapshot = read_json(args.reminders) if args.reminders is not None else None
     errors = {}
     reports = []
@@ -234,6 +245,8 @@ def execute(args) -> dict:
     output = {"reports": reports}
     if original_blocks:
         output["original_blocks"] = [asdict(block) for block in original_blocks]
+    if schedule_change is not None:
+        output["schedule_change"] = schedule_change
     if errors:
         output["errors"] = errors
     return output

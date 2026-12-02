@@ -195,9 +195,24 @@ def subtotal_row(label: str, comparison: Comparison) -> str:
     return f"| {label} | {duration(planned)} | {duration(recorded)} | {difference(planned, recorded)} |"
 
 
+def disruption_line(disruption: dict) -> str:
+    start = datetime.fromisoformat(disruption["original_start"])
+    end = datetime.fromisoformat(disruption["original_end"])
+    end_label = f"{end:%H:%M}" if end.date() == start.date() else f"{day_label(end.date())} at {end:%H:%M}"
+    title = markdown_text(disruption["original_label"])
+    labels = [day_label(start.date())]
+    if disruption.get("area"):
+        labels.append(markdown_text(disruption["area"]))
+    labels.append(f"{title}, originally {start:%H:%M} to {end_label}")
+    labels.extend(markdown_text(text) for text in (
+        disruption.get("kind", "").capitalize(), disruption["reason"], disruption["details"],
+    ) if text)
+    return "- " + " · ".join(labels)
+
+
 def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
                   sessions: list[WorkSession], snapshot: dict | None, *, monthly: bool,
-                  achievements: list[dict]) -> str:
+                  achievements: list[dict], disruptions: list[dict]) -> str:
     unverified = unverified_blocks(period, blocks, snapshot)
     comparison = compare(period, as_of, blocks, sessions, unverified)
     full = compare(period, midnight(period.stop), blocks, sessions, unverified)
@@ -246,4 +261,7 @@ def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
             labels.append(markdown_text(achievement["description"]))
             lines.append("- " + " · ".join(labels))
         lines.append("")
+    if disruptions:
+        lines.extend(["### Schedule disruptions and notes", "",
+                      *(disruption_line(disruption) for disruption in disruptions), ""])
     return "\n".join(lines)

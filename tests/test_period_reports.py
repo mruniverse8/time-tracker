@@ -115,3 +115,48 @@ def test_achievements_appear_by_date_in_both_reports_without_logging_time(cli):
         assert "| **Total** | **0h** | **0h** | **0h** |" in report
     assert "Started Homework 2" not in weekly
     assert "December 14 · ML · RL · Started Homework 2" in monthly
+
+
+def test_moves_cancellations_and_corrections_keep_comparisons_on_original_dates(cli, tmp_path):
+    start, end = "2026-12-13T13:00:00Z", "2026-12-13T14:00:00Z"
+    moved_start, moved_end = "2026-12-14T14:00:00Z", "2026-12-14T15:00:00Z"
+    archive(cli, tmp_path, "Proposal", "Writing", start, end)
+    archive(cli, tmp_path, "Review", "ML", start, end)
+    cli("log", "2026-12-13", 30, "Writing")
+    cli("interrupt", "Proposal", start, end, "Stopped early", "--details", "Power outage",
+        "--reminder-id", "Proposal")
+    receipt = tmp_path / "change.json"
+
+    def refresh(reminder, kind, reason, details, destination=None):
+        change = {"kind": kind, "from": {"start": start, "end": end}, "reason": reason, "details": details}
+        if destination:
+            change["to"] = {"start": destination[0], "end": destination[1]}
+        receipt.write_text(json.dumps({
+            "status": "saved", "affected_dates": ["2026-12-13"], "reminder": reminder, "schedule_change": change,
+        }))
+        return cli("refresh", "--change", receipt)["schedule_change"]
+
+    move = refresh({"id": "Proposal", "start": moved_start, "end": moved_end},
+                   "moved", "Other task", "Urgent call", (moved_start, moved_end))
+    canceled = refresh({"id": "Review", "canceled": True, "due": None}, "canceled", "Other", "Unavailable reviewer")
+    assert move["affected_dates"] == canceled["affected_dates"] == ["2026-12-13"]
+    cli("log", "2026-12-14", 60, "Writing")
+    previous = cli("weekly", "2026-12-13", "--as-of", "2027-01-01")["markdown"]
+    next_week = cli("weekly", "2026-12-14", "--as-of", "2027-01-01")["markdown"]
+    assert "| Shared planned time | 1h | | |" in previous
+    assert "| **Total** | **1h** | **30m** | **−30m** |" in previous
+    assert "| Writing | 0h | 1h | +1h |" in next_week
+    assert "December 13 · Writing · Proposal, originally 09:00 to 10:00 · Moved · Other task · Urgent call" in previous
+    assert "December 13 · ML · Review, originally 09:00 to 10:00 · Canceled · Other · Unavailable reviewer" in previous
+    assert "Power outage" in previous
+    assert "Schedule disruptions" not in next_week
+
+    cli("correct-original", "Proposal", "2026-12-12T09:00", "2026-12-12T10:30")
+    archive(cli, tmp_path, "Proposal", "Writing", start, end)
+    corrected = cli("weekly", "2026-12-13", "--as-of", "2027-01-01")["markdown"]
+    assert "| Writing | 1h 30m | 30m | −1h |" in corrected
+    assert "December 12 · Writing · Proposal, originally 09:00 to 10:30" in corrected
+    assert "Shared planned time" not in corrected
+    monthly = cli("monthly", "2026-12", "--as-of", "2027-01-01")["markdown"]
+    assert "December 12 · Writing · Proposal" in monthly
+    assert "December 13 · ML · Review" in monthly
