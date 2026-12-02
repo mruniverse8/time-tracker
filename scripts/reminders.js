@@ -54,9 +54,14 @@ function reminderCommand(args, apple) {
       const [start, end, title] = tasks.slice(i, i + 3);
       if (!title.trim()) throw new Error("Enter an activity title");
       const slot = {...localSlot(day, start, end), name: title.trim()};
+      if (area) slot.area = area;
       if (!slots.some(item => sameSlot(item, slot))) slots.push(slot);
     }
-    return apple.withLock(() => addReminders(app, list, slots, area, allowConflict, apple));
+    return apple.withLock(() => addReminders(app, list, slots, allowConflict, apple));
+  }
+  if (action === "add-plan" && params.length === 1) {
+    const slots = approvedPlanSlots(JSON.parse(apple.readText(params[0])));
+    return apple.withLock(() => addReminders(app, list, slots, allowConflict, apple));
   }
   if (action === "move" && params.length === 6) {
     const [id, expectedStart, expectedEnd, day, start, end] = params;
@@ -72,7 +77,7 @@ function reminderCommand(args, apple) {
       return {status: "saved", reminder: saved, affected_dates: affectedDates(saved)};
     });
   }
-  throw new Error("Use lists, list [FROM [TO]], get ID, add DATE START END TITLE [...], move ID EXPECTED_START EXPECTED_END DATE START END, or complete ID");
+  throw new Error("Use lists, list [FROM [TO]], get ID, add DATE START END TITLE [...], add-plan APPROVED_JSON, move ID EXPECTED_START EXPECTED_END DATE START END, or complete ID");
 }
 
 const clockPattern = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -127,6 +132,23 @@ function localSlot(day, start, end) {
     throw new Error("The local time is missing or ambiguous because of a clock change");
   }
   return {start: starts[0].toISOString(), end: ends[0].toISOString()};
+}
+
+function approvedPlanSlots(plan) {
+  if (!plan || plan.status !== "approved" || typeof plan.date !== "string" ||
+      !Array.isArray(plan.blocks) || !plan.blocks.length) {
+    throw new Error("Supply an approved day plan");
+  }
+  return plan.blocks.map(block => {
+    if (!block || typeof block.title !== "string" || !block.title.trim() ||
+        typeof block.area !== "string" || !block.area.trim() ||
+        (block.topic != null && (typeof block.topic !== "string" || !block.topic.trim()))) {
+      throw new Error("Each approved block needs a title and area, and any topic must be nonempty");
+    }
+    const slot = {...localSlot(plan.date, block.start, block.end), name: block.title.trim(), area: block.area.trim()};
+    if (block.topic) slot.topic = block.topic.trim();
+    return slot;
+  });
 }
 
 function formatRange(start, end) {
@@ -191,9 +213,13 @@ function readOriginalPlan(notes) {
   const lines = notes.split(/\r\n|\n|\r/).filter(line => line.startsWith(originalPrefix));
   if (lines.length !== 1) return null;
   try {
-    const {area, title, start, end} = JSON.parse(lines[0].slice(originalPrefix.length));
+    const {area, title, start, end, topic} = JSON.parse(lines[0].slice(originalPrefix.length));
     if (typeof area === "string" && area.trim() && typeof title === "string" && title.trim() &&
-        validRange(start, end)) return {area, title, start, end};
+        validRange(start, end)) {
+      const plan = {area, title, start, end};
+      if (typeof topic === "string" && topic.trim()) plan.topic = topic;
+      return plan;
+    }
   } catch (error) {
     if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
   }
@@ -294,22 +320,25 @@ function affectedDates(record) {
   return days;
 }
 
-function storedAddSlot(records, slot, area) {
+function storedAddSlot(records, slot) {
   const match = storedSlot(records, slot);
-  if (!match || !area) return match;
+  if (!match || !slot.area) return match;
   const plan = match.original_plan;
   if (!plan || plan.title !== slot.name || plan.start !== slot.start || plan.end !== slot.end) {
     throw new Error("The existing Reminder has no matching original plan: " + slot.name);
   }
-  if (plan.area !== area) {
+  if (plan.area !== slot.area) {
     throw new Error("The original plan belongs to " + plan.area + ": " + slot.name);
+  }
+  if (slot.topic && plan.topic !== slot.topic) {
+    throw new Error("The original plan has a different topic: " + slot.name);
   }
   return match;
 }
 
-function addReminders(app, list, slots, area, allowConflict, apple) {
+function addReminders(app, list, slots, allowConflict, apple) {
   const existing = readReminders(list).map(item => item.record);
-  const found = slots.map(slot => storedAddSlot(existing, slot, area));
+  const found = slots.map(slot => storedAddSlot(existing, slot));
   const useCalendar = list.name() === "Reminders";
   const pending = slots.filter((_, index) => !found[index]);
   const pairs = [];
@@ -325,15 +354,15 @@ function addReminders(app, list, slots, area, allowConflict, apple) {
   const saved = [];
   for (const slot of slots) {
     try {
-      let record = storedAddSlot(readReminders(list).map(item => item.record), slot, area);
+      let record = storedAddSlot(readReminders(list).map(item => item.record), slot);
       if (!record) {
-        const {name, start, end} = slot;
+        const {name, area, topic, start, end} = slot;
         let body = rangeNote(slot);
-        if (area) body += "\n" + originalPrefix + JSON.stringify({area, title: name, start, end});
+        if (area) body += "\n" + originalPrefix + JSON.stringify({area, title: name, start, end, topic});
         list.reminders.push(app.Reminder({name, dueDate: new Date(start), body}));
-        record = storedAddSlot(readReminders(list).map(item => item.record), slot, area);
+        record = storedAddSlot(readReminders(list).map(item => item.record), slot);
       }
-      if (!record || (area && !record.id)) throw new Error("Could not verify " + slot.name);
+      if (!record || (slot.area && !record.id)) throw new Error("Could not verify " + slot.name);
       saved.push({reminder: record, calendar: mirror(record, apple, useCalendar, allowConflict)});
     } catch (error) {
       return {status: "uncertain", saved, affected_dates: collectDates(saved), reason: String(error)};
