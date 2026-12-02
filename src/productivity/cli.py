@@ -210,6 +210,7 @@ def execute(args) -> dict:
             store.list_work_sessions(period.first, period.last), snapshot, monthly=monthly,
             achievements=list_achievements(store, period.first, period.last),
             disruptions=list_period_disruptions(store, period.first, period.last),
+            catalog=area_catalog(store),
         )
         result = {"from": period.first, "to": period.last, "markdown": markdown}
         if args.save:

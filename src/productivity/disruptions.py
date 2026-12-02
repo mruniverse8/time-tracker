@@ -52,18 +52,24 @@ def list_period_disruptions(store: WorkSessionStore, start_date: date, end_date:
     entries = []
     for row in rows:
         entry = disruption_data(row)
-        if not all(isinstance(entry.get(field), str) for field in ("original_label", "original_start", "original_end")):
+        if not isinstance(entry.get("original_label"), str):
             continue
         plan = originals.get(entry.get("reminder_id"))
         if plan is not None:
             entry.update(area=plan["area"], original_label=plan["title"],
                          original_start=plan["start"], original_end=plan["end"])
-        start = original_time(entry["original_start"], LA_PAZ)
+        prefix = "original" if entry.get("original_start") else "previous"
+        start_value, end_value = entry.get(prefix + "_start"), entry.get(prefix + "_end")
+        if not isinstance(start_value, str) or not isinstance(end_value, str):
+            continue
+        start = original_time(start_value, LA_PAZ)
         if start_date <= start.date() <= end_date:
-            entry.update(original_start=start.isoformat(),
-                         original_end=original_time(entry["original_end"], LA_PAZ).isoformat())
+            entry[prefix + "_start"] = start.isoformat()
+            entry[prefix + "_end"] = original_time(end_value, LA_PAZ).isoformat()
             entries.append(entry)
-    return sorted(entries, key=lambda entry: (entry["original_start"], entry["original_label"], entry["id"]))
+    return sorted(entries, key=lambda entry: (
+        entry.get("original_start") or entry["previous_start"], entry["original_label"], entry["id"],
+    ))
 
 
 def correct_original_block(store: WorkSessionStore, reminder_id: str, start: str, end: str) -> OriginalBlock:
@@ -144,21 +150,29 @@ def record_schedule_change(store: WorkSessionStore, receipt: dict) -> dict | Non
 
     with store.connect(write=True) as db:
         db.execute("BEGIN IMMEDIATE")
-        if not table_exists(db, "original_blocks"):
-            return None
-        plan = db.execute(
-            "SELECT area, title, start, end FROM original_blocks WHERE reminder_id = ?", (reminder_id,),
-        ).fetchone()
-        if plan is None:
-            return None
-        start = original_time(plan["start"], LA_PAZ)
-        end = original_time(plan["end"], LA_PAZ)
         data = {
-            "reminder_id": reminder_id, "original_label": plan["title"], "original_start": start.isoformat(),
-            "original_end": end.isoformat(), "area": plan["area"], "kind": kind, "reason": reason, "details": details,
+            "reminder_id": reminder_id, "kind": kind, "reason": reason, "details": details,
         }
+        plan = None
+        if table_exists(db, "original_blocks"):
+            plan = db.execute(
+                "SELECT area, title, start, end FROM original_blocks WHERE reminder_id = ?", (reminder_id,),
+            ).fetchone()
+        if plan is None:
+            if not (reason or details):
+                return None
+            start, end = (instant.astimezone(LA_PAZ) for instant in source)
+            title = reminder["name"]
+            if not isinstance(title, str) or not title.strip():
+                raise ValueError("A verified schedule change must include the activity title")
+            data.update(original_label=title, previous_start=start.isoformat(), previous_end=end.isoformat())
+        else:
+            start = original_time(plan["start"], LA_PAZ)
+            end = original_time(plan["end"], LA_PAZ)
+            data.update(original_label=plan["title"], original_start=start.isoformat(),
+                        original_end=end.isoformat(), area=plan["area"])
         key = ["schedule", reminder_id, kind, [point.isoformat() for point in source],
-               [point.isoformat() for point in destination] if destination else None]
+               [point.isoformat() for point in destination] if destination else None, reason, details]
         return save_disruption(db, key, data, start.date(), "recorded")
 
 

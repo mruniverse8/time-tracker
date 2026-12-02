@@ -142,7 +142,8 @@ def test_moves_cancellations_and_corrections_keep_comparisons_on_original_dates(
     assert move["affected_dates"] == canceled["affected_dates"] == ["2026-12-13"]
     cli("log", "2026-12-14", 60, "Writing")
     previous = cli("weekly", "2026-12-13", "--as-of", "2027-01-01")["markdown"]
-    next_week = cli("weekly", "2026-12-14", "--as-of", "2027-01-01")["markdown"]
+    next_week = cli("weekly", "2026-12-14", "--as-of", "2027-01-01", "--reminders", "-",
+                    data={"reminders": []})["markdown"]
     assert "| Shared planned time | 1h | | |" in previous
     assert "| **Total** | **1h** | **30m** | **−30m** |" in previous
     assert "| Writing | 0h | 1h | +1h |" in next_week
@@ -160,3 +161,46 @@ def test_moves_cancellations_and_corrections_keep_comparisons_on_original_dates(
     monthly = cli("monthly", "2026-12", "--as-of", "2027-01-01")["markdown"]
     assert "December 12 · Writing · Proposal" in monthly
     assert "December 13 · ML · Review" in monthly
+
+
+def test_period_reports_treat_area_case_variants_as_one_area(cli, tmp_path):
+    cli("log", "2026-12-08", 60, "ML")
+    archive(cli, tmp_path, "Reading", "ml", "2026-12-08T09:00-04:00", "2026-12-08T10:00-04:00")
+    archive(cli, tmp_path, "Writing", "ML", "2026-12-08T09:30-04:00", "2026-12-08T10:30-04:00")
+    report = cli("weekly", "2026-12-08", "--as-of", "2027-01-01")["markdown"]
+    assert "| ML | 1h 30m | 1h | −30m |" in report
+    assert "| ml |" not in report
+    assert "Shared planned time" not in report
+
+
+def test_reports_preserve_unknown_history_without_reminders_and_clip_uncategorized_dates(cli, remind):
+    cli("log", "2026-12-08", 60, "ML")
+    monthly = cli("monthly", "2026-12", "--as-of", "2027-01-01")["markdown"]
+    assert "| ML | Unavailable | 1h | Unavailable |" in monthly
+    assert "| December 7 to 13 | Unavailable | 1h | Unavailable |" in monthly
+
+    snapshot = {"reminders": [remind("Call", "2026-12-01T03:30Z", "2026-12-01T04:30Z")]}
+    monthly = cli("monthly", "2026-12", "--as-of", "2027-01-01", "--reminders", "-", data=snapshot)["markdown"]
+    assert "December 1 · Call" in monthly
+    assert "November 30" not in monthly
+
+
+def test_legacy_reminder_changes_preserve_reasons_without_inventing_original_history(cli, tmp_path):
+    old = {"start": "2026-12-07T14:00Z", "end": "2026-12-07T15:00Z"}
+    new = {"start": "2026-12-07T15:00Z", "end": "2026-12-07T16:00Z"}
+    receipt = tmp_path / "legacy-change.json"
+    for previous, destination, reason in ((old, new, "Call"), (new, old, "Freed up"), (old, new, "Class")):
+        receipt.write_text(json.dumps({
+            "status": "saved", "affected_dates": ["2026-12-07"],
+            "reminder": {"id": "legacy", "name": "Legacy task", **destination},
+            "schedule_change": {
+                "kind": "moved", "from": previous, "to": destination, "reason": reason, "details": "",
+            },
+        }))
+        assert cli("refresh", "--change", receipt)["schedule_change"]["reason"] == reason
+    cli("refresh", "--change", receipt)
+
+    report = cli("weekly", "2026-12-08", "--as-of", "2027-01-01")["markdown"]
+    assert "Legacy task, previous slot 10:00 to 11:00 (original slot unavailable) · Moved · Call" in report
+    assert report.count("Legacy task, previous slot 10:00 to 11:00 (original slot unavailable) · Moved · Class") == 1
+    assert "Legacy task, previous slot 11:00 to 12:00 (original slot unavailable) · Moved · Freed up" in report

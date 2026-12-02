@@ -154,7 +154,7 @@ assert.equal(reminders.length, 3);
 
 reset();
 const approvedPlan = {
-  status: "approved", date: day, new_areas: ["Calculus"], blocks: [
+  status: "approved", plan_id: "821b6429a7c442599de28a46355b881b", date: day, new_areas: ["Calculus"], blocks: [
     {start: "09:00", end: "10:00", title: "Read", area: "ML", topic: null},
     {start: "23:30", end: "00:30", title: "Read proof", area: "Calculus", topic: "Analysis"}
   ]
@@ -169,8 +169,12 @@ const partialPlan = reminder("add-plan", "approved.json");
 assert.equal(partialPlan.status, "uncertain");
 assert.equal(partialPlan.saved[0].reminder.id, alreadySaved.id);
 failAfterReminderWrite = false;
+const movedBeforeReplay = reminder("move", alreadySaved.id, alreadySaved.start, alreadySaved.end,
+  nextDay, "14:00", "15:00");
 const publishedPlan = reminder("add-plan", "approved.json");
 assert.deepEqual(publishedPlan.affected_dates, [day, nextDay]);
+assert.equal(publishedPlan.saved[0].reminder.id, alreadySaved.id);
+assert.equal(publishedPlan.saved[0].reminder.start, movedBeforeReplay.reminder.start);
 assert.deepEqual(publishedPlan.saved.map(({reminder}) => reminder.original_plan.area), ["ML", "Calculus"]);
 assert.equal(publishedPlan.saved[1].reminder.original_plan.topic, "Analysis");
 assert.deepEqual(reminder("add-plan", "approved.json").saved.map(({reminder}) => reminder.id),

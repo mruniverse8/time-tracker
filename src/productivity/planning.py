@@ -1,6 +1,7 @@
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta
+from uuid import uuid4
 
 from productivity.areas import area_catalog, read_area_catalog, register_plan_areas
 from productivity.daily_report import markdown_text
@@ -8,6 +9,7 @@ from productivity.planned_blocks import local_datetime, local_zone
 from productivity.storage import WorkSessionStore
 
 CLOCK = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d", re.ASCII)
+PLAN_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,7 @@ def preview_day_plan(store: WorkSessionStore, day: date, draft: dict) -> dict:
 
     return {
         "status": "needs_area" if unresolved else "ready",
+        "plan_id": uuid4().hex,
         "date": day.isoformat(),
         "blocks": previewed,
         "new_areas": list(new_areas.values()),
@@ -109,6 +112,9 @@ def preview_day_plan(store: WorkSessionStore, day: date, draft: dict) -> dict:
 def approve_day_plan(store: WorkSessionStore, preview: dict) -> dict:
     if preview.get("status") != "ready":
         raise ValueError("Resolve the missing areas and preview the day plan before approving it")
+    plan_id = preview.get("plan_id")
+    if not isinstance(plan_id, str) or not PLAN_ID.fullmatch(plan_id):
+        raise ValueError("Use the plan ID from the reviewed preview")
     day = date.fromisoformat(preview["date"])
     if day.isoformat() != preview["date"]:
         raise ValueError("Use a valid YYYY-MM-DD date")
@@ -133,4 +139,4 @@ def approve_day_plan(store: WorkSessionStore, preview: dict) -> dict:
             approved.append(asdict(replace(block, area=area)))
             associations.append((area, block.topic))
         register_plan_areas(db, associations)
-    return {"status": "approved", "date": day.isoformat(), "blocks": approved, "new_areas": proposed}
+    return {"status": "approved", "plan_id": plan_id, "date": day.isoformat(), "blocks": approved, "new_areas": proposed}

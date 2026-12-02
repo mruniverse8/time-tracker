@@ -1,8 +1,9 @@
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from productivity.areas import AreaCatalog
 from productivity.daily_report import markdown_text
 from productivity.planned_blocks import timestamp
 from productivity.storage import OriginalBlock, WorkSession
@@ -77,7 +78,7 @@ def report_time(value: str | None) -> datetime:
 
 
 def unverified_blocks(period: Period, original_blocks: list[OriginalBlock],
-                      snapshot: dict | None) -> list[UnverifiedBlock]:
+                      snapshot: dict | None, catalog: AreaCatalog) -> list[UnverifiedBlock]:
     if snapshot is None:
         return []
     if (snapshot.get("from", period.first.isoformat()) > period.first.isoformat() or
@@ -93,6 +94,8 @@ def unverified_blocks(period: Period, original_blocks: list[OriginalBlock],
             continue
         plan = item.get("original_plan") or {}
         area = item.get("area") or plan.get("area")
+        if area:
+            area = catalog.named(area) or area
         if plan.get("start") and plan.get("end"):
             start, end = timestamp(plan["start"]), timestamp(plan["end"])
         elif item.get("start") and item.get("end"):
@@ -110,7 +113,8 @@ def unverified_blocks(period: Period, original_blocks: list[OriginalBlock],
 
 
 def compare(period: Period, cutoff: datetime, blocks: list[OriginalBlock],
-            sessions: list[WorkSession], unverified: list[UnverifiedBlock]) -> Comparison:
+            sessions: list[WorkSession], unverified: list[UnverifiedBlock],
+            missing_history: set[str] | None = None) -> Comparison:
     first, stop = midnight(period.first), min(cutoff, midnight(period.stop))
     events = defaultdict(Counter)
     planned = defaultdict(timedelta)
@@ -144,6 +148,8 @@ def compare(period: Period, cutoff: datetime, blocks: list[OriginalBlock],
         block.area for block in unverified
         if block.area and max(block.start, first) < min(block.end, stop)
     }
+    if missing_history:
+        unavailable.update(recorded.keys() & missing_history)
     return Comparison(dict(planned), dict(recorded), shared, unavailable)
 
 
@@ -195,15 +201,20 @@ def subtotal_row(label: str, comparison: Comparison) -> str:
     return f"| {label} | {duration(planned)} | {duration(recorded)} | {difference(planned, recorded)} |"
 
 
-def disruption_line(disruption: dict) -> str:
-    start = datetime.fromisoformat(disruption["original_start"])
-    end = datetime.fromisoformat(disruption["original_end"])
+def disruption_line(disruption: dict, catalog: AreaCatalog) -> str:
+    original = bool(disruption.get("original_start"))
+    start = datetime.fromisoformat(disruption["original_start" if original else "previous_start"])
+    end = datetime.fromisoformat(disruption["original_end" if original else "previous_end"])
     end_label = f"{end:%H:%M}" if end.date() == start.date() else f"{day_label(end.date())} at {end:%H:%M}"
     title = markdown_text(disruption["original_label"])
     labels = [day_label(start.date())]
-    if disruption.get("area"):
-        labels.append(markdown_text(disruption["area"]))
-    labels.append(f"{title}, originally {start:%H:%M} to {end_label}")
+    area = disruption.get("area")
+    if area:
+        labels.append(markdown_text(catalog.named(area) or area))
+    if original:
+        labels.append(f"{title}, originally {start:%H:%M} to {end_label}")
+    else:
+        labels.append(f"{title}, previous slot {start:%H:%M} to {end_label} (original slot unavailable)")
     labels.extend(markdown_text(text) for text in (
         disruption.get("kind", "").capitalize(), disruption["reason"], disruption["details"],
     ) if text)
@@ -212,10 +223,14 @@ def disruption_line(disruption: dict) -> str:
 
 def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
                   sessions: list[WorkSession], snapshot: dict | None, *, monthly: bool,
-                  achievements: list[dict], disruptions: list[dict]) -> str:
-    unverified = unverified_blocks(period, blocks, snapshot)
-    comparison = compare(period, as_of, blocks, sessions, unverified)
+                  achievements: list[dict], disruptions: list[dict], catalog: AreaCatalog) -> str:
+    blocks = [replace(block, area=catalog.named(block.area) or block.area) for block in blocks]
+    sessions = [replace(session, area=catalog.named(session.area) or session.area) for session in sessions]
+    unverified = unverified_blocks(period, blocks, snapshot, catalog)
     full = compare(period, midnight(period.stop), blocks, sessions, unverified)
+    missing_history = full.recorded.keys() - full.planned.keys() if snapshot is None else set()
+    full = replace(full, unavailable=full.unavailable | missing_history)
+    comparison = compare(period, as_of, blocks, sessions, unverified, missing_history)
     if monthly:
         title = f"Monthly report · {period.first:%B %Y}"
     else:
@@ -238,7 +253,7 @@ def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
                       "| --- | ---: | ---: | ---: |"])
         for week in period.weeks():
             lines.append(subtotal_row(range_label(week.first, week.last),
-                                      compare(week, as_of, blocks, sessions, unverified)))
+                                      compare(week, as_of, blocks, sessions, unverified, missing_history)))
         lines.extend([subtotal_row("Total", comparison), ""])
     if snapshot is None:
         lines.extend(["Apple Reminders unavailable. Older or uncategorized blocks may be missing.", ""])
@@ -246,7 +261,7 @@ def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
     if uncategorized:
         lines.extend(["### Uncategorized blocks", ""])
         for block in sorted(uncategorized, key=lambda item: item.start):
-            day = block.start.astimezone(LA_PAZ).date()
+            day = max(period.first, block.start.astimezone(LA_PAZ).date())
             lines.append(f"- {day_label(day)} · {markdown_text(block.title)}")
         lines.append("")
     if achievements:
@@ -263,5 +278,5 @@ def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
         lines.append("")
     if disruptions:
         lines.extend(["### Schedule disruptions and notes", "",
-                      *(disruption_line(disruption) for disruption in disruptions), ""])
+                      *(disruption_line(disruption, catalog) for disruption in disruptions), ""])
     return "\n".join(lines)

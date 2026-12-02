@@ -49,12 +49,15 @@ def render_daily_report(
             if "original_label" not in disruption:
                 continue
             label = markdown_text(disruption["original_label"])
-            start = disruption["original_start"].replace("T", " ")
-            end = disruption["original_end"].replace("T", " ")
+            original = bool(disruption.get("original_start"))
+            prefix = "original" if original else "previous"
+            start = disruption[prefix + "_start"].replace("T", " ")
+            end = disruption[prefix + "_end"].replace("T", " ")
             reason = markdown_text(disruption["reason"])
             details = markdown_text(disruption["details"])
             kind = disruption.get("kind", "").capitalize()
-            entry = [f"- {label} from {start} to {end}", kind, reason, details]
+            slot = f"from {start} to {end}" if original else f"previously {start} to {end} (original slot unavailable)"
+            entry = [f"- {label} {slot}", kind, reason, details]
             lines.append(". ".join(part for part in entry if part))
         lines.append("")
     if recap is not None:

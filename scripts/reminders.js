@@ -93,6 +93,7 @@ const clockPattern = /^([01]\d|2[0-3]):[0-5]\d$/;
 const rangePattern = /^(\s*)(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?\s*[-–—]\s*(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?(\s*)$/i;
 const encodedRange = /^Time Tracker: (\S+) \/ (\S+)$/;
 const originalPrefix = "Time Tracker original plan: ";
+const planIdPattern = /^[0-9a-f]{32}$/;
 const movePrefix = "Time Tracker last move: ";
 const cancelPrefix = "Time Tracker cancellation: ";
 
@@ -147,6 +148,7 @@ function localSlot(day, start, end) {
 
 function approvedPlanSlots(plan) {
   if (!plan || plan.status !== "approved" || typeof plan.date !== "string" ||
+      typeof plan.plan_id !== "string" || !planIdPattern.test(plan.plan_id) ||
       !Array.isArray(plan.blocks) || !plan.blocks.length) {
     throw new Error("Supply an approved day plan");
   }
@@ -157,6 +159,7 @@ function approvedPlanSlots(plan) {
       throw new Error("Each approved block needs a title and area, and any topic must be nonempty");
     }
     const slot = {...localSlot(plan.date, block.start, block.end), name: block.title.trim(), area: block.area.trim()};
+    slot.plan_id = plan.plan_id;
     if (block.topic) slot.topic = block.topic.trim();
     return slot;
   });
@@ -224,11 +227,14 @@ function readOriginalPlan(notes) {
   const lines = notes.split(/\r\n|\n|\r/).filter(line => line.startsWith(originalPrefix));
   if (lines.length !== 1) return null;
   try {
-    const {area, title, start, end, topic} = JSON.parse(lines[0].slice(originalPrefix.length));
+    const {area, title, start, end, topic, plan_ids} = JSON.parse(lines[0].slice(originalPrefix.length));
     if (typeof area === "string" && area.trim() && typeof title === "string" && title.trim() &&
         validRange(start, end)) {
       const plan = {area, title, start, end};
       if (typeof topic === "string" && topic.trim()) plan.topic = topic;
+      if (Array.isArray(plan_ids) && plan_ids.every(id => typeof id === "string" && planIdPattern.test(id))) {
+        plan.plan_ids = plan_ids;
+      }
       return plan;
     }
   } catch (error) {
@@ -382,7 +388,9 @@ function affectedDates(record) {
 }
 
 function storedAddSlot(records, slot) {
-  const match = storedSlot(records, slot);
+  const approved = slot.plan_id ? records.filter(({original_plan: plan}) =>
+    plan?.plan_ids?.includes(slot.plan_id) && plan.title === slot.name && sameRange(plan, slot)) : [];
+  const match = approved.length ? unique(approved, "approved block " + slot.name) : storedSlot(records, slot);
   if (!match || !slot.area) return match;
   const plan = match.original_plan;
   if (!plan || plan.title !== slot.name || plan.start !== slot.start || plan.end !== slot.end) {
@@ -395,6 +403,20 @@ function storedAddSlot(records, slot) {
     throw new Error("The original plan has a different topic: " + slot.name);
   }
   return match;
+}
+
+function attachPlan(list, record, slot) {
+  if (!slot.plan_id || record.original_plan.plan_ids?.includes(slot.plan_id)) return record;
+  const {reference, record: current} = findReminder(list, record.id);
+  if (!sameSlot(current, slot) || !current.original_plan) throw new Error("Reminder changed: " + slot.name);
+  const plan = current.original_plan;
+  const updated = {...plan, plan_ids: [...(plan.plan_ids || []), slot.plan_id]};
+  const notes = current.notes.split(/(\r\n|\n|\r)/).map(line =>
+    line.startsWith(originalPrefix) ? originalPrefix + JSON.stringify(updated) : line).join("");
+  reference.body = notes;
+  const saved = findReminder(list, record.id).record;
+  if (saved.notes !== notes || !sameSlot(saved, slot)) throw new Error("Could not verify " + slot.name);
+  return saved;
 }
 
 function addReminders(app, list, slots, allowConflict, apple) {
@@ -417,13 +439,19 @@ function addReminders(app, list, slots, allowConflict, apple) {
     try {
       let record = storedAddSlot(readReminders(list).map(item => item.record), slot);
       if (!record) {
-        const {name, area, topic, start, end} = slot;
+        const {name, area, topic, start, end, plan_id} = slot;
         let body = rangeNote(slot);
-        if (area) body += "\n" + originalPrefix + JSON.stringify({area, title: name, start, end, topic});
+        if (area) {
+          const plan_ids = plan_id ? [plan_id] : undefined;
+          body += "\n" + originalPrefix + JSON.stringify({area, title: name, start, end, topic, plan_ids});
+        }
         list.reminders.push(app.Reminder({name, dueDate: new Date(start), body}));
         record = storedAddSlot(readReminders(list).map(item => item.record), slot);
       }
-      if (!record || (slot.area && !record.id)) throw new Error("Could not verify " + slot.name);
+      if (!record || (slot.area && (!record.id || (!record.start && !record.canceled)))) {
+        throw new Error("Could not verify " + slot.name);
+      }
+      record = attachPlan(list, record, slot);
       saved.push({reminder: record, calendar: mirror(record, apple, useCalendar, allowConflict)});
     } catch (error) {
       return {status: "uncertain", saved, affected_dates: collectDates(saved), reason: String(error)};
@@ -433,7 +461,8 @@ function addReminders(app, list, slots, allowConflict, apple) {
 }
 
 function collectDates(saved) {
-  return [...new Set(saved.flatMap(result => affectedDates(result.reminder)))].sort();
+  const records = saved.flatMap(({reminder}) => [reminder, reminder.original_plan].filter(Boolean));
+  return [...new Set(records.flatMap(affectedDates))].sort();
 }
 
 function scheduleReceipt(list, record, change, allowConflict, apple, includeChange = true) {
@@ -474,15 +503,15 @@ function moveReminder(list, id, change, allowConflict, apple) {
   const index = recovered ? range.storedRange.index : range.index;
   lines[index] = encodedNote(target);
   const baseNotes = lines.join("");
-  const tracked = record.original_plan ? pendingChange || change : null;
-  const notes = tracked ? writeScheduleChange(baseNotes, movePrefix, tracked) : baseNotes;
+  const noted = record.original_plan || change.reason || change.details ? pendingChange || change : null;
+  const notes = noted ? writeScheduleChange(baseNotes, movePrefix, noted) : baseNotes;
   if (notes !== record.notes) reference.body = notes;
   reference.dueDate = new Date(target.start);
   const saved = findReminder(list, id).record;
   if (!sameSlot(saved, target) || saved.notes !== notes || saved.completed !== record.completed) {
     throw new Error("The move could not be verified. Read the original ID and inspect the destination before retrying");
   }
-  return scheduleReceipt(list, saved, tracked || change, allowConflict, apple, Boolean(tracked));
+  return scheduleReceipt(list, saved, noted || change, allowConflict, apple, Boolean(noted));
 }
 
 function cancelReminder(list, id, change, apple) {
