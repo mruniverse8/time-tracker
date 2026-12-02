@@ -8,10 +8,14 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
+from productivity.achievements import list_achievements, record_achievement
+from productivity.areas import area_catalog
 from productivity.daily_report import render_daily_report
 from productivity.disruptions import list_disruptions, mark_annotated, record_disruption
 from productivity.migration import backup
+from productivity.period_reports import Period, render_period, report_time
 from productivity.planned_blocks import planned_blocks, timestamp
+from productivity.planning import approve_day_plan, preview_day_plan
 from productivity.recap import update_planned_section
 from productivity.storage import OriginalBlock, configured_store
 
@@ -21,6 +25,10 @@ def parse_date(value: str) -> date:
     if parsed.isoformat() != value:
         raise ValueError("Use a valid YYYY-MM-DD date")
     return parsed
+
+
+def parse_month(value: str) -> date:
+    return parse_date(f"{value}-01")
 
 
 def read_json(path: str) -> dict:
@@ -101,6 +109,17 @@ def parser() -> argparse.ArgumentParser:
     log.add_argument("date", type=parse_date)
     log.add_argument("minutes", type=int)
     log.add_argument("area")
+    preview = commands.add_parser("plan-preview", help="Preview a day plan and suggest areas without saving it")
+    preview.add_argument("date", type=parse_date)
+    preview.add_argument("draft", help="Day plan JSON file, or - for stdin")
+    approve = commands.add_parser("plan-approve", help="Accept a reviewed day plan and its named areas")
+    approve.add_argument("preview", help="Reviewed preview JSON file, or - for stdin")
+    achievement = commands.add_parser("achievement", help="Record a dated accomplishment")
+    achievement.add_argument("date", type=parse_date)
+    achievement.add_argument("description")
+    achievement.add_argument("--area", action="append", default=[])
+    achievement.add_argument("--topic")
+    achievement.add_argument("--topic-only", action="store_true", help="Use the topic by itself")
     commands.add_parser("sessions").add_argument("date", type=parse_date)
     recap = commands.add_parser("recap")
     recap.add_argument("date", type=parse_date)
@@ -109,6 +128,12 @@ def parser() -> argparse.ArgumentParser:
     report.add_argument("date", type=parse_date)
     report.add_argument("--reminders", help="JSON snapshot file from reminders.js list, or - for stdin")
     report.add_argument("--save", action="store_true")
+    for command, unit, parse_period in (("weekly", "week", parse_date), ("monthly", "month", parse_month)):
+        period = commands.add_parser(command, help=f"Compare original planned and recorded time for a La Paz {unit}")
+        period.add_argument("date", type=parse_period, metavar="YYYY-MM" if unit == "month" else "YYYY-MM-DD")
+        period.add_argument("--as-of", help="ISO report date-time, interpreted in La Paz if no offset is given")
+        period.add_argument("--reminders", help="JSON snapshot file from reminders.js list, or - for stdin")
+        period.add_argument("--save", action="store_true")
     refresh = commands.add_parser("refresh")
     refresh.add_argument("dates", nargs="*", type=parse_date)
     refresh.add_argument("--change", help="JSON receipt from a verified Reminder write")
@@ -138,7 +163,15 @@ def execute(args) -> dict:
         area = args.area.strip()
         if not area or args.minutes <= 0:
             raise ValueError("Enter an area and a positive whole number of minutes")
+        area = area_catalog(store).named(area) or area
         return asdict(store.log_work_session(area, args.date, args.minutes))
+    if command == "plan-preview":
+        return preview_day_plan(store, args.date, read_json(args.draft))
+    if command == "plan-approve":
+        return approve_day_plan(store, read_json(args.preview))
+    if command == "achievement":
+        return record_achievement(store, args.date, args.description, areas=args.area,
+                                  topic=args.topic, topic_only=args.topic_only)
     if command == "sessions":
         return {"sessions": [asdict(session) for session in store.list_work_sessions(args.date)]}
     if command == "recap":
@@ -159,6 +192,23 @@ def execute(args) -> dict:
     if command == "report":
         snapshot = read_json(args.reminders) if args.reminders is not None else None
         return process_report(store, args.date, snapshot, save=args.save)
+    if command in {"weekly", "monthly"}:
+        monthly = command == "monthly"
+        period = Period.month(args.date) if monthly else Period.week(args.date)
+        snapshot = read_json(args.reminders) if args.reminders is not None else None
+        markdown = render_period(
+            period, report_time(args.as_of), store.list_original_blocks(),
+            store.list_work_sessions(period.first, period.last), snapshot, monthly=monthly,
+            achievements=list_achievements(store, period.first, period.last),
+        )
+        result = {"from": period.first, "to": period.last, "markdown": markdown}
+        if args.save:
+            directory = Path(os.environ.get("PRODUCTIVITY_REPORTS_DIR", "reports"))
+            filename = f"month-{period.first:%Y-%m}.md" if monthly else f"week-{period.first.isoformat()}.md"
+            path = directory / filename
+            atomic_report(path, markdown)
+            result["saved_to"] = str(path)
+        return result
     change = read_json(args.change) if args.change is not None else None
     dates = set(args.dates)
     changed_dates = set()

@@ -153,6 +153,31 @@ assert.equal(newlyScheduled.start, taggedSaved.start);
 assert.equal(reminders.length, 3);
 
 reset();
+const approvedPlan = {
+  status: "approved", date: day, new_areas: ["Calculus"], blocks: [
+    {start: "09:00", end: "10:00", title: "Read", area: "ML", topic: null},
+    {start: "23:30", end: "00:30", title: "Read proof", area: "Calculus", topic: "Analysis"}
+  ]
+};
+apple.readText = () => JSON.stringify({...approvedPlan, status: "ready"});
+assert.throws(() => reminder("add-plan", "preview.json"), /approved day plan/);
+assert.equal(reminders.length, 0);
+const alreadySaved = reminder("add", "--area", "ML", ...create.slice(1)).saved[0].reminder;
+apple.readText = () => JSON.stringify(approvedPlan);
+failAfterReminderWrite = true;
+const partialPlan = reminder("add-plan", "approved.json");
+assert.equal(partialPlan.status, "uncertain");
+assert.equal(partialPlan.saved[0].reminder.id, alreadySaved.id);
+failAfterReminderWrite = false;
+const publishedPlan = reminder("add-plan", "approved.json");
+assert.deepEqual(publishedPlan.affected_dates, [day, nextDay]);
+assert.deepEqual(publishedPlan.saved.map(({reminder}) => reminder.original_plan.area), ["ML", "Calculus"]);
+assert.equal(publishedPlan.saved[1].reminder.original_plan.topic, "Analysis");
+assert.deepEqual(reminder("add-plan", "approved.json").saved.map(({reminder}) => reminder.id),
+  publishedPlan.saved.map(({reminder}) => reminder.id));
+assert.equal(reminders.length, 2);
+
+reset();
 const original = reminder(...create).saved[0].reminder;
 const target = localSlot(nextDay, "11:00", "12:00");
 reminders[0].body = "Time Tracker: " + target.start + " / " + target.end;
