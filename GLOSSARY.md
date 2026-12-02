@@ -8,9 +8,17 @@ The terms used to organize work, record productive time, and report progress.
 
 A project, subject, or other activity used to group productive work.
 
+**Topic**
+
+A subject within an area that describes the work in more detail, such as reinforcement learning within machine learning.
+
 **Planned time**
 
 Time reserved by timed Apple Reminders. Overlapping minutes count once.
+
+**Original planned time**
+
+Time reserved in the original plan for a reporting period. If a block moves, its original planned time stays with the original date.
 
 **Planned activity**
 
@@ -38,6 +46,10 @@ The amount of productive time intended for a day or week.
 
 One record of productive time for an area on the date the user specifies. The user can log it during the day or afterward.
 
+**Recorded productive time**
+
+The total duration of work sessions logged for a period.
+
 **Task completion**
 
 The recorded act of marking a task complete. A work session can be linked to a task without completing it.
@@ -48,7 +60,7 @@ A measurable outcome for an area whose progress can be tracked.
 
 **Achievement**
 
-A recorded accomplishment that can be included in a report.
+A dated accomplishment identified by an area, a topic, or both. An achievement can be linked to a goal.
 
 **Daily recap**
 

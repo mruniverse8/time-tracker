@@ -21,15 +21,33 @@ uv run --locked time-tracker backup "$HOME/.local/share/productivity/productivit
 
 The command holds the source database write lock during the copy, checks SQLite integrity and compares work-session, recap-revision, interruption, and pending-annotation counts. It copies to Git-ignored `data/productivity.sqlite3` and keeps the original database. The CLI reports a setup error when its database is absent. To start a new tracker intentionally, run `uv run --locked time-tracker init`. Set `PRODUCTIVITY_DB_PATH` to use a disposable database.
 
-## Use the skill
+## Use cases
 
-- `$time-tracker Schedule reading from 9 to 10 tomorrow.`
-- `$time-tracker Move reading to Friday from 2 to 3.`
-- `$time-tracker Mark reading complete and log 45 minutes under Physics.`
-- `$time-tracker Record that an urgent call interrupted the original reading slot.`
-- `$time-tracker Generate and save today's report.`
+Try the [practice tutorial](TUTORIAL.md) with a disposable Reminders list and SQLite database.
 
-Reports group recorded minutes by area and count overlaps in planned time once. Reminders show completion separately. The CLI preserves recap revisions and refreshes existing daily Markdown files in `reports/` after verified changes. Set `PRODUCTIVITY_REPORTS_DIR` to use a different directory. A read-only report leaves SQLite and saved reports untouched.
+- **Schedule one activity.** `$time-tracker Save a Physics block for reading tomorrow from 09:00 to 10:00.` Time Tracker verifies the Reminder and archives its original slot for reporting.
+- **Preview a day plan.** `$time-tracker Plan tomorrow for reinforcement learning, calculus, and the proposal. Show me the plan before saving.` Review the times, areas, topics, and any proposed new areas. Approve the preview when it is ready to save.
+- **Record completed work.** `$time-tracker Mark the reading complete and log 45 minutes under Physics.` You can also log work independently of a Reminder.
+- **Record an achievement.** `$time-tracker Record that I finished Homework 1 on December 9 under ML with the topic RL.` It appears in the week and month that contain that date.
+- **Explain a schedule change.** `$time-tracker Move the Physics reading to Friday at 14:00 because an urgent call took the original slot.` Reports keep the original plan and show the reason on the original date. You can also cancel a block, record that you stopped early, or explicitly correct its original slot.
+- **Review the period.** `$time-tracker Save this week's report and last month's report.` The reports compare original planned time with logged work by area. Monthly reports also show weekly subtotals.
+
+### Generate reports from the terminal
+
+Get a Reminders snapshot for the full period, then pass it to the CLI. A weekly report accepts any date in the Monday-through-Sunday week. A monthly report accepts a year and month. Both use La Paz time.
+
+```sh
+snapshot_dir="$(mktemp -d)"
+/usr/bin/osascript -l JavaScript scripts/reminders.js list 2026-12-07 2026-12-13 > "$snapshot_dir/week.json"
+uv run --locked time-tracker weekly 2026-12-09 --reminders "$snapshot_dir/week.json" --save
+
+/usr/bin/osascript -l JavaScript scripts/reminders.js list 2026-12-01 2026-12-31 > "$snapshot_dir/month.json"
+uv run --locked time-tracker monthly 2026-12 --reminders "$snapshot_dir/month.json" --save
+```
+
+Open periods show the plan through the report time and the full original plan separately. Shared planned time counts once in the total. Older blocks with unknown original slots stay unavailable, and unassigned blocks appear for review outside the productive totals. Run without `--reminders` to report from the archive and work records when Reminders is unavailable. See the [period report examples](docs/period-reports.md).
+
+Ask for a daily report to review the current schedule, interruptions, and recap. The CLI preserves recap revisions and refreshes saved daily reports after verified changes. The `--save` flag writes Markdown to `reports/`. Set `PRODUCTIVITY_REPORTS_DIR` to choose a different directory.
 
 ## Optional Calendar setup
 
