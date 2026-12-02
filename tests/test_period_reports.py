@@ -56,3 +56,39 @@ def test_weekly_report_clips_midnight_and_preserves_unknown_history(cli, tmp_pat
     assert "### Uncategorized blocks" in report
     assert "Call" in report
     assert "In progress" not in report
+
+
+def test_monthly_report_reconciles_partial_weeks(cli, tmp_path):
+    for first, planned, logged in [(1, 4, 3), (7, 11, 9), (14, 8, 8), (21, 6, 5), (31, 3, 2)]:
+        date = f"2026-12-{first:02}"
+        start = "21:00" if first == 31 else "06:00"
+        end = "2027-01-01T01:00-04:00" if first == 31 else f"{date}T{6 + planned:02}:00-04:00"
+        archive(cli, tmp_path, date, "ML", f"{date}T{start}-04:00", end)
+        cli("log", date, logged * 60, "ML")
+    archive(cli, tmp_path, "November", "ML", "2026-11-30T10:00-04:00", "2026-11-30T11:00-04:00")
+    cli("log", "2027-01-01", 60, "ML")
+
+    result = cli("monthly", "2026-12", "--as-of", "2027-01-01T00:00-04:00", "--save")
+    report = result["markdown"]
+    assert (result["from"], result["to"]) == ("2026-12-01", "2026-12-31")
+    assert "Monthly report · December 2026" in report
+    assert "| ML | 32h | 27h | −5h |" in report
+    assert "| December 1 to 6 | 4h | 3h | −1h |" in report
+    assert "| December 7 to 13 | 11h | 9h | −2h |" in report
+    assert "| December 14 to 20 | 8h | 8h | 0h |" in report
+    assert "| December 21 to 27 | 6h | 5h | −1h |" in report
+    assert "| December 28 to 31 | 3h | 2h | −1h |" in report
+    assert report.count("| **Total** | **32h** | **27h** | **−5h** |") == 2
+    assert (tmp_path / "reports/month-2026-12.md").read_text() == report
+
+
+def test_monthly_in_progress_folds_shared_minutes_into_the_week_once(cli, tmp_path):
+    archive(cli, tmp_path, "First", "ML", "2026-12-07T10:00-04:00", "2026-12-07T12:00-04:00")
+    archive(cli, tmp_path, "Second", "MATH", "2026-12-07T11:00-04:00", "2026-12-07T13:00-04:00")
+    archive(cli, tmp_path, "Upcoming", "ML", "2026-12-28T09:00-04:00", "2026-12-28T10:00-04:00")
+    report = cli("monthly", "2026-12", "--as-of", "2026-12-07T12:00")["markdown"]
+    assert "In progress · As of December 7 at 12:00, La Paz" in report
+    assert "| Shared planned time | 1h | | |" in report
+    assert "| December 7 to 13 | 2h | 0h | −2h |" in report
+    assert "| December 28 to 31 | 0h | 0h | 0h |" in report
+    assert "**Original planned time for the full month** · 4h" in report

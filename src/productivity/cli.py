@@ -11,7 +11,7 @@ from pathlib import Path
 from productivity.daily_report import render_daily_report
 from productivity.disruptions import list_disruptions, mark_annotated, record_disruption
 from productivity.migration import backup
-from productivity.period_reports import Period, render_weekly, report_time
+from productivity.period_reports import Period, render_period, report_time
 from productivity.planned_blocks import planned_blocks, timestamp
 from productivity.recap import update_planned_section
 from productivity.storage import OriginalBlock, configured_store
@@ -22,6 +22,10 @@ def parse_date(value: str) -> date:
     if parsed.isoformat() != value:
         raise ValueError("Use a valid YYYY-MM-DD date")
     return parsed
+
+
+def parse_month(value: str) -> date:
+    return parse_date(f"{value}-01")
 
 
 def read_json(path: str) -> dict:
@@ -110,11 +114,12 @@ def parser() -> argparse.ArgumentParser:
     report.add_argument("date", type=parse_date)
     report.add_argument("--reminders", help="JSON snapshot file from reminders.js list, or - for stdin")
     report.add_argument("--save", action="store_true")
-    weekly = commands.add_parser("weekly", help="Compare original planned and recorded time for a La Paz week")
-    weekly.add_argument("date", type=parse_date)
-    weekly.add_argument("--as-of", help="Report time as an ISO date-time, interpreted in La Paz if no offset is given")
-    weekly.add_argument("--reminders", help="JSON snapshot file from reminders.js list, or - for stdin")
-    weekly.add_argument("--save", action="store_true")
+    for command, unit, parse_period in (("weekly", "week", parse_date), ("monthly", "month", parse_month)):
+        period = commands.add_parser(command, help=f"Compare original planned and recorded time for a La Paz {unit}")
+        period.add_argument("date", type=parse_period, metavar="YYYY-MM" if unit == "month" else "YYYY-MM-DD")
+        period.add_argument("--as-of", help="ISO report date-time, interpreted in La Paz if no offset is given")
+        period.add_argument("--reminders", help="JSON snapshot file from reminders.js list, or - for stdin")
+        period.add_argument("--save", action="store_true")
     refresh = commands.add_parser("refresh")
     refresh.add_argument("dates", nargs="*", type=parse_date)
     refresh.add_argument("--change", help="JSON receipt from a verified Reminder write")
@@ -165,15 +170,17 @@ def execute(args) -> dict:
     if command == "report":
         snapshot = read_json(args.reminders) if args.reminders is not None else None
         return process_report(store, args.date, snapshot, save=args.save)
-    if command == "weekly":
-        period = Period.week(args.date)
+    if command in {"weekly", "monthly"}:
+        monthly = command == "monthly"
+        period = Period.month(args.date) if monthly else Period.week(args.date)
         snapshot = read_json(args.reminders) if args.reminders is not None else None
-        markdown = render_weekly(period, report_time(args.as_of), store.list_original_blocks(),
-                                 store.list_work_sessions(period.first, period.last), snapshot)
+        markdown = render_period(period, report_time(args.as_of), store.list_original_blocks(),
+                                 store.list_work_sessions(period.first, period.last), snapshot, monthly=monthly)
         result = {"from": period.first, "to": period.last, "markdown": markdown}
         if args.save:
             directory = Path(os.environ.get("PRODUCTIVITY_REPORTS_DIR", "reports"))
-            path = directory / f"week-{period.first.isoformat()}.md"
+            filename = f"month-{period.first:%Y-%m}.md" if monthly else f"week-{period.first.isoformat()}.md"
+            path = directory / filename
             atomic_report(path, markdown)
             result["saved_to"] = str(path)
         return result

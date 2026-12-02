@@ -26,9 +26,21 @@ class Period:
         monday = day - timedelta(days=day.weekday())
         return cls(monday, monday + timedelta(days=7))
 
+    @classmethod
+    def month(cls, day: date) -> "Period":
+        next_month = date(day.year + (day.month == 12), day.month % 12 + 1, 1)
+        return cls(day.replace(day=1), next_month)
+
     @property
     def last(self) -> date:
         return self.stop - DAY
+
+    def weeks(self):
+        first = self.first
+        while first < self.stop:
+            stop = min(self.week(first).stop, self.stop)
+            yield Period(first, stop)
+            first = stop
 
 
 @dataclass(frozen=True)
@@ -172,28 +184,46 @@ def area_rows(comparison: Comparison, full: Comparison) -> list[str]:
                     f"{difference(planned, recorded)} |")
     if comparison.shared:
         rows.append(f"| Shared planned time | {duration(comparison.shared)} | | |")
-    planned, recorded = comparison.planned_total, comparison.recorded_total
-    rows.append(f"| **Total** | **{duration(planned)}** | **{duration(recorded)}** | "
-                f"**{difference(planned, recorded)}** |")
+    rows.append(subtotal_row("Total", comparison))
     return rows
 
 
-def render_weekly(period: Period, as_of: datetime, blocks: list[OriginalBlock],
-                  sessions: list[WorkSession], snapshot: dict | None) -> str:
+def subtotal_row(label: str, comparison: Comparison) -> str:
+    planned, recorded = comparison.planned_total, comparison.recorded_total
+    if label == "Total":
+        return f"| **Total** | **{duration(planned)}** | **{duration(recorded)}** | **{difference(planned, recorded)}** |"
+    return f"| {label} | {duration(planned)} | {duration(recorded)} | {difference(planned, recorded)} |"
+
+
+def render_period(period: Period, as_of: datetime, blocks: list[OriginalBlock],
+                  sessions: list[WorkSession], snapshot: dict | None, *, monthly: bool) -> str:
     unverified = unverified_blocks(period, blocks, snapshot)
     comparison = compare(period, as_of, blocks, sessions, unverified)
     full = compare(period, midnight(period.stop), blocks, sessions, unverified)
-    title = f"Weekly report · {range_label(period.first, period.last)}, {period.last.year}"
+    if monthly:
+        title = f"Monthly report · {period.first:%B %Y}"
+    else:
+        title = f"Weekly report · {range_label(period.first, period.last)}, {period.last.year}"
     lines = [f"# {title}", ""]
     open_period = as_of < midnight(period.stop)
     if open_period:
         state = "Upcoming" if as_of < midnight(period.first) else "In progress"
-        lines.extend([f"**{state} · As of {day_label(as_of.date())} at {as_of:%H:%M}, La Paz**", ""])
+        clock = as_of.strftime("%H:%M:%S" if as_of.second else "%H:%M")
+        lines.extend([f"**{state} · As of {day_label(as_of.date())} at {clock}, La Paz**", ""])
     planned_column = "Original planned through now" if open_period else "Original planned time"
     lines.extend([f"| Area | {planned_column} | Recorded productive time | Difference |",
                   "| --- | ---: | ---: | ---: |", *area_rows(comparison, full), ""])
     if open_period:
-        lines.extend([f"**Original planned time for the full week** · {duration(full.planned_total)}", ""])
+        unit = "month" if monthly else "week"
+        lines.extend([f"**Original planned time for the full {unit}** · {duration(full.planned_total)}", ""])
+    if monthly:
+        lines.extend(["### Weekly subtotals", "",
+                      f"| Dates in {period.first:%B} | {planned_column} | Recorded productive time | Difference |",
+                      "| --- | ---: | ---: | ---: |"])
+        for week in period.weeks():
+            lines.append(subtotal_row(range_label(week.first, week.last),
+                                      compare(week, as_of, blocks, sessions, unverified)))
+        lines.extend([subtotal_row("Total", comparison), ""])
     if snapshot is None:
         lines.extend(["Apple Reminders unavailable. Older or uncategorized blocks may be missing.", ""])
     uncategorized = [block for block in unverified if block.area is None]
