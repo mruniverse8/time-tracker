@@ -92,11 +92,21 @@
   }
 
   function sync(id, reminder, allowConflict = false) {
-    const slot = apple.interval(reminder.start, reminder.end);
+    if (reminder.cancellation_pending) {
+      return {status: "pending", reminder_id: reminder.id, reason: "Verify the Reminder cancellation first"};
+    }
     const selected = calendar(id);
     if (!selected.writable()) throw new Error("The selected Calendar is no longer writable");
     const existing = listedEvents(selected);
     const match = linkedEvent(existing, reminder.id);
+    if (reminder.canceled) {
+      if (match) app().delete(match.reference);
+      if (match && linkedEvent(listedEvents(selected), reminder.id)) {
+        throw new Error("Could not verify the removal of the Calendar mirror");
+      }
+      return {status: "removed", reminder_id: reminder.id};
+    }
+    const slot = apple.interval(reminder.start, reminder.end);
     if (!match || match.record.start !== slot.start || match.record.end !== slot.end) {
       const conflicts = eventConflicts(existing, [slot], [reminder.id]);
       if (conflicts.length && !allowConflict) return {status: "pending", reminder_id: reminder.id, conflicts};

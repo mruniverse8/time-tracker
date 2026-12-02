@@ -46,15 +46,16 @@ def render_daily_report(
     if disruptions:
         lines.extend(["## Schedule disruptions", ""])
         for disruption in disruptions:
+            if "original_label" not in disruption:
+                continue
             label = markdown_text(disruption["original_label"])
             start = disruption["original_start"].replace("T", " ")
             end = disruption["original_end"].replace("T", " ")
             reason = markdown_text(disruption["reason"])
             details = markdown_text(disruption["details"])
-            entry = f"- {label} from {start} to {end}. {reason}"
-            if details:
-                entry += f". {details}"
-            lines.append(entry)
+            kind = disruption.get("kind", "").capitalize()
+            entry = [f"- {label} from {start} to {end}", kind, reason, details]
+            lines.append(". ".join(part for part in entry if part))
         lines.append("")
     if recap is not None:
         lines.extend(["## Daily recap", "", markdown_prose(recap), ""])

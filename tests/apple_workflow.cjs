@@ -13,6 +13,7 @@ let events;
 let calendarWritable;
 let failAfterCalendarWrite;
 let failAfterReminderWrite;
+let failReminderDueChange;
 let configured;
 
 function property(record, field, writable = false) {
@@ -20,7 +21,10 @@ function property(record, field, writable = false) {
   if (!writable) return {get: () => get};
   return {
     get: () => get,
-    set: value => { record[field] = value; }
+    set: value => {
+      if (field === "dueDate" && failReminderDueChange) throw new Error("Reminder due date write failed");
+      record[field] = value;
+    }
   };
 }
 
@@ -33,11 +37,11 @@ function referenceFor(record, mutable) {
 }
 
 function reminderRef(row) {
-  return referenceFor(row, ["body", "completed", "dueDate"]);
+  return referenceFor(row, ["body", "completed", "dueDate", "remindMeDate"]);
 }
 
 function addFixtureReminder(props) {
-  const row = {id: "r" + nextId++, name: "", dueDate: null, body: "", completed: false, ...props};
+  const row = {id: "r" + nextId++, name: "", dueDate: null, remindMeDate: null, body: "", completed: false, ...props};
   reminders.push(row);
   if (failAfterReminderWrite) throw new Error("Reminder write response lost");
   return row;
@@ -76,7 +80,8 @@ global.Application = path => {
         if (failAfterCalendarWrite) throw new Error("Calendar write response lost");
       })
     }],
-    Event: props => props
+    Event: props => props,
+    delete: reference => { events = events.filter(row => row.uid !== reference.uid()); }
   };
 };
 
@@ -92,6 +97,7 @@ function reset() {
   calendarWritable = true;
   failAfterCalendarWrite = false;
   failAfterReminderWrite = false;
+  failReminderDueChange = false;
   configured = null;
   apple.settings = () => configured;
 }
@@ -211,6 +217,55 @@ assert.equal(JSON.stringify(events[1]), recurringBefore);
 events[1].recurrence = "";
 calendarWritable = false;
 assert.throws(() => calendar.sync("work", changed.reminder), /writable/);
+
+reset();
+configured = {calendar_id: "work"};
+const planned = reminder(...tagged).saved[0].reminder;
+const acrossWeeks = ["move", planned.id, planned.start, planned.end, "2026-12-08", "12:00", "13:30"];
+const rescheduled = reminder(...acrossWeeks);
+assert.equal(rescheduled.schedule_change.kind, "moved");
+assert.deepEqual(rescheduled.schedule_change.from, {start: planned.start, end: planned.end});
+assert.deepEqual(reminder(...acrossWeeks).schedule_change, rescheduled.schedule_change);
+assert.deepEqual(rescheduled.reminder.original_plan, planned.original_plan);
+
+const atDestination = rescheduled.reminder;
+const cancel = ["cancel", atDestination.id, atDestination.start, atDestination.end,
+  "--reason", "Other", "--details", "The reviewer was unavailable"];
+assert.throws(() => reminder("cancel", atDestination.id, planned.start, planned.end), /changed/);
+reminders[0].remindMeDate = new Date(atDestination.start);
+failReminderDueChange = true;
+assert.throws(() => reminder(...cancel), /due date write failed/);
+const pendingCancel = reminder("get", planned.id);
+assert.equal(pendingCancel.cancellation_pending, true);
+assert.equal(reminder("list", "2026-12-08").reminders[0].id, planned.id);
+assert.equal(calendar.sync("work", pendingCancel).status, "pending");
+assert.equal(events.length, 1);
+failReminderDueChange = false;
+calendarWritable = false;
+const canceled = reminder(...cancel);
+assert.equal(canceled.reminder.id, planned.id);
+assert.equal(canceled.reminder.canceled, true);
+assert.equal(canceled.reminder.due, null);
+assert.equal(reminders[0].remindMeDate, null);
+assert.equal(canceled.reminder.completed, false);
+assert.deepEqual(canceled.reminder.original_plan, planned.original_plan);
+assert.deepEqual(canceled.schedule_change, {
+  kind: "canceled", from: {start: atDestination.start, end: atDestination.end},
+  reason: "Other", details: "The reviewer was unavailable"
+});
+assert.deepEqual(canceled.affected_dates, [day, "2026-12-08"]);
+assert.deepEqual(reminder("list", "2026-12-08").reminders, []);
+assert.equal(canceled.calendar.status, "pending");
+assert.equal(events.length, 1);
+calendarWritable = true;
+assert.equal(calendar.sync("work", reminder("get", planned.id)).status, "removed");
+assert.equal(reminder(...cancel).calendar.status, "removed");
+assert.equal(events.length, 0);
+assert.throws(() => reminder(...acrossWeeks), /canceled/);
+assert.notEqual(
+  reminder("add", "--area", "ML", "2026-12-08", "12:00", "13:30", planned.name).saved[0].reminder.id,
+  planned.id
+);
 
 process.env.TZ = "America/New_York";
 assert.throws(() => localSlot("2026-11-01", "01:30", "03:00"), /ambiguous/);

@@ -1,5 +1,11 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+
+import pytest
+
+from productivity import disruptions
+from productivity.storage import OriginalBlock, WorkSessionStore
 
 
 START = "2026-12-01T13:00:00.000Z"
@@ -72,3 +78,48 @@ def test_backup_preserves_rows_and_legacy_pending_annotations(tracker, tmp_path)
     assert cli("sessions", "2026-12-01")["sessions"][0]["id"] == 7
     assert legacy.read_bytes() == before
     cli("backup", legacy, ok=False)
+
+
+def test_period_disruptions_keep_the_original_slot_through_move_and_cancellation(tmp_path, monkeypatch):
+    monkeypatch.setenv("TZ", "America/La_Paz")
+    store = WorkSessionStore(tmp_path / "tracker.sqlite3")
+    store.initialize()
+    original = OriginalBlock("reading", "ML", "Reading", START, END)
+    store.record_original_blocks([original])
+    first = date(2026, 12, 1)
+    next_week = date(2026, 12, 8)
+    moved_slot = {"start": "2026-12-08T15:00:00.000Z", "end": "2026-12-08T16:00:00.000Z"}
+    moved = {
+        "status": "saved", "reminder": {"id": "reading", **moved_slot},
+        "schedule_change": {
+            "kind": "moved", "from": {"start": START, "end": END}, "to": moved_slot, "reason": "", "details": "",
+        },
+    }
+    assert disruptions.record_schedule_change(store, moved) == disruptions.record_schedule_change(store, moved)
+    disruptions.record_disruption(store, "Reading", START, END, "Other task", "Stopped early", "reading")
+    canceled = {
+        "status": "saved", "reminder": {"id": "reading", "canceled": True, "due": None},
+        "schedule_change": {
+            "kind": "canceled", "from": moved_slot, "reason": "Other", "details": "Reviewer unavailable",
+        },
+    }
+    disruptions.record_schedule_change(store, canceled)
+    entries = disruptions.list_period_disruptions(store, first, first)
+    assert {(item.get("kind"), item["reason"]) for item in entries} == {
+        ("moved", ""), (None, "Other task"), ("canceled", "Other"),
+    }
+    assert {item["area"] for item in entries} == {"ML"}
+    assert {item["original_start"] for item in entries} == {"2026-12-01T09:00:00-04:00"}
+    assert disruptions.list_period_disruptions(store, next_week, next_week) == []
+    assert store.record_original_blocks([original]) == [original]
+
+    correction = disruptions.correct_original_block(store, "reading", "2026-12-09T09:00", "2026-12-09T11:00")
+    assert (correction.start, correction.end) == ("2026-12-09T13:00:00+00:00", "2026-12-09T15:00:00+00:00")
+    assert store.record_original_blocks([original]) == [correction]
+    assert disruptions.list_period_disruptions(store, first, first) == []
+    corrected_day = date(2026, 12, 9)
+    updated_entries = disruptions.list_period_disruptions(store, corrected_day, corrected_day)
+    assert len(updated_entries) == 3
+    assert {item["original_end"] for item in updated_entries} == {"2026-12-09T11:00:00-04:00"}
+    with pytest.raises(ValueError, match="No original plan"):
+        disruptions.correct_original_block(store, "legacy", "2026-12-09T09:00", "2026-12-09T11:00")

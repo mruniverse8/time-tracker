@@ -34,8 +34,8 @@ function reminderCommand(args, apple) {
     const start = first ? midnight(first) : null;
     const end = last ? midnight(nextDay(last)) : null;
     const reminders = readReminders(list).map(item => item.record).filter(record =>
-      !first || (record.start ? record.start < end && record.end > start :
-        record.date && record.date >= first && record.date <= last));
+      !record.canceled && (!first || (record.start ? record.start < end && record.end > start :
+        record.date && record.date >= first && record.date <= last)));
     return first ? {from: first, to: last, reminders} : {reminders};
   }
   if (action === "get" && params.length === 1) return findReminder(list, params[0]).record;
@@ -58,27 +58,38 @@ function reminderCommand(args, apple) {
     }
     return apple.withLock(() => addReminders(app, list, slots, area, allowConflict, apple));
   }
-  if (action === "move" && params.length === 6) {
-    const [id, expectedStart, expectedEnd, day, start, end] = params;
+  if (action === "move" && params.length >= 6) {
+    const [id, expectedStart, expectedEnd, day, start, end, ...details] = params;
     const slot = localSlot(day, start, end);
-    return apple.withLock(() => moveReminder(list, id, apple.interval(expectedStart, expectedEnd), slot, allowConflict, apple));
+    const change = {
+      kind: "moved", from: apple.interval(expectedStart, expectedEnd), to: slot, ...changeDetails(details)
+    };
+    return apple.withLock(() => moveReminder(list, id, change, allowConflict, apple));
+  }
+  if (action === "cancel" && params.length >= 3 && !allowConflict) {
+    const [id, expectedStart, expectedEnd, ...details] = params;
+    const change = {kind: "canceled", from: apple.interval(expectedStart, expectedEnd), ...changeDetails(details)};
+    return apple.withLock(() => cancelReminder(list, id, change, apple));
   }
   if (action === "complete" && params.length === 1) {
     return apple.withLock(() => {
       const {reference, record} = findReminder(list, params[0]);
+      if (record.canceled || record.cancellation_pending) throw new Error("The Reminder is canceled or pending cancellation");
       if (!record.completed) reference.completed = true;
       const saved = findReminder(list, record.id).record;
       if (!saved.completed) throw new Error("Could not verify completion of " + record.id);
       return {status: "saved", reminder: saved, affected_dates: affectedDates(saved)};
     });
   }
-  throw new Error("Use lists, list [FROM [TO]], get ID, add DATE START END TITLE [...], move ID EXPECTED_START EXPECTED_END DATE START END, or complete ID");
+  throw new Error("Use lists, list [FROM [TO]], get ID, add DATE START END TITLE [...], move ID EXPECTED_START EXPECTED_END DATE START END, cancel ID EXPECTED_START EXPECTED_END, or complete ID");
 }
 
 const clockPattern = /^([01]\d|2[0-3]):[0-5]\d$/;
 const rangePattern = /^(\s*)(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?\s*[-–—]\s*(\d{1,2}:\d\d)\s*(a\.?m\.?|p\.?m\.?)?(\s*)$/i;
 const encodedRange = /^Time Tracker: (\S+) \/ (\S+)$/;
 const originalPrefix = "Time Tracker original plan: ";
+const movePrefix = "Time Tracker last move: ";
+const cancelPrefix = "Time Tracker cancellation: ";
 
 function localDate(date) {
   const year = String(date.getFullYear()).padStart(4, "0");
@@ -200,6 +211,43 @@ function readOriginalPlan(notes) {
   return null;
 }
 
+function changeDetails(args) {
+  const details = {reason: "", details: ""};
+  const supplied = new Set();
+  for (let index = 0; index < args.length; index += 2) {
+    const flag = args[index];
+    if ((flag !== "--reason" && flag !== "--details") || supplied.has(flag) || !args[index + 1]?.trim()) {
+      throw new Error("Use --reason REASON and --details DETAILS");
+    }
+    supplied.add(flag);
+    details[flag.slice(2)] = args[index + 1].trim();
+  }
+  return details;
+}
+
+function readScheduleChange(notes, prefix) {
+  const lines = notes.split(/\r\n|\n|\r/).filter(line => line.startsWith(prefix));
+  if (!lines.length) return null;
+  if (lines.length !== 1) throw new Error("More than one " + prefix.trim() + " entry");
+  const change = JSON.parse(lines[0].slice(prefix.length));
+  const kind = prefix === movePrefix ? "moved" : "canceled";
+  if (change?.kind !== kind || !validRange(change.from?.start, change.from?.end) ||
+      (kind === "moved" && !validRange(change.to?.start, change.to?.end)) ||
+      typeof change.reason !== "string" || typeof change.details !== "string") {
+    throw new Error("Invalid " + prefix.trim() + " entry");
+  }
+  return change;
+}
+
+function writeScheduleChange(notes, prefix, change) {
+  const lines = notes.split(/(\r\n|\n|\r)/);
+  const index = lines.findIndex(line => line.startsWith(prefix));
+  const marker = prefix + JSON.stringify(change);
+  if (index < 0) return notes + (notes ? lines[1] || "\n" : "") + marker;
+  lines[index] = marker;
+  return lines.join("");
+}
+
 function readReminder(reference) {
   const due = reference.dueDate();
   const notes = reference.body() || "";
@@ -212,6 +260,18 @@ function readReminder(reference) {
   if (range.issue) record.issue = range.issue;
   const originalPlan = readOriginalPlan(notes);
   if (originalPlan) record.original_plan = originalPlan;
+  try {
+    if (readScheduleChange(notes, cancelPrefix)) {
+      if (due || reference.remindMeDate()) {
+        record.cancellation_pending = true;
+      } else {
+        record.canceled = true;
+        delete record.issue;
+      }
+    }
+  } catch (error) {
+    record.issue = String(error);
+  }
   return {reference, record, range};
 }
 
@@ -236,7 +296,8 @@ function sameSlot(left, right) {
 }
 
 function storedSlot(records, slot, ignoredId) {
-  const matches = records.filter(record => record.id !== ignoredId && record.name === slot.name && record.due === slot.start);
+  const matches = records.filter(record =>
+    !record.canceled && record.id !== ignoredId && record.name === slot.name && record.due === slot.start);
   if (!matches.length) return null;
   const match = unique(matches, slot.name + " at " + slot.start);
   if (!sameSlot(match, slot)) throw new Error("The existing reminder has a different time range: " + slot.name);
@@ -245,7 +306,7 @@ function storedSlot(records, slot, ignoredId) {
 
 function checkConflicts(slots, records, ignoredIds, allow, apple, useCalendar) {
   const byReminder = slots.flatMap(slot => records.filter(record =>
-    record.start && !ignoredIds.includes(record.id) && apple.overlaps(slot, record)));
+    !record.canceled && record.start && !ignoredIds.includes(record.id) && apple.overlaps(slot, record)));
   const withinRequest = slots.filter((slot, index) => slots.slice(0, index).some(other => apple.overlaps(slot, other)));
   let calendar = {status: "unavailable"};
   if (useCalendar) {
@@ -346,35 +407,71 @@ function collectDates(saved) {
   return [...new Set(saved.flatMap(result => affectedDates(result.reminder)))].sort();
 }
 
-function moveReminder(list, id, expected, slot, allowConflict, apple) {
+function scheduleReceipt(list, record, change, allowConflict, apple, includeChange = true) {
+  const affected = [change.from, record, record.original_plan].filter(Boolean).flatMap(affectedDates);
+  return {status: "saved", reminder: record, calendar: mirror(record, apple, list.name() === "Reminders", allowConflict),
+    affected_dates: [...new Set(affected)].sort(), ...(includeChange ? {schedule_change: change} : {})};
+}
+
+function sameRange(left, right) {
+  return left.start === right.start && left.end === right.end;
+}
+
+function moveReminder(list, id, change, allowConflict, apple) {
+  const {from: expected, to: slot} = change;
   const {reference, record, range} = findReminder(list, id);
+  if (record.canceled || record.cancellation_pending) throw new Error("The Reminder is canceled or pending cancellation");
   const target = {...slot, name: record.name};
   const useCalendar = list.name() === "Reminders";
   const existing = readReminders(list).map(item => item.record);
   if (storedSlot(existing, target, id)) throw new Error("A different reminder already occupies the exact destination");
+  const previous = readScheduleChange(record.notes, movePrefix);
+  const sameDestination = previous && sameRange(previous.to, slot);
   if (sameSlot(record, target)) {
-    return {status: "saved", reminder: record, calendar: mirror(record, apple, useCalendar, allowConflict),
-      affected_dates: [...new Set([...affectedDates(expected), ...affectedDates(record)])].sort()};
+    if (sameDestination && sameRange(previous.from, expected)) {
+      return scheduleReceipt(list, record, previous, allowConflict, apple);
+    }
+    return scheduleReceipt(list, record, change, allowConflict, apple, false);
   }
   const recovered = range.storedRange && sameSlot({...range.storedRange, name: record.name}, target);
-  if ((!record.start && !recovered) || record.due !== expected.start || (!recovered && record.end !== expected.end)) {
+  const pendingChange = recovered && sameDestination ? previous : null;
+  if ((!record.start && !recovered) || record.due !== expected.start || (!recovered && record.end !== expected.end) ||
+      (pendingChange && !sameRange(pendingChange.from, expected))) {
     throw new Error("Reminder has changed or lacks a unique time range. Read it again before moving");
   }
   const conflict = checkConflicts([target], existing, [id], allowConflict, apple, useCalendar);
   if (conflict) return conflict;
-  const original = affectedDates(expected);
   const lines = record.notes.split(/(\r\n|\n|\r)/);
   const index = recovered ? range.storedRange.index : range.index;
   lines[index] = encodedNote(target);
-  const notes = lines.join("");
-  if (!recovered) reference.body = notes;
+  const baseNotes = lines.join("");
+  const tracked = record.original_plan ? pendingChange || change : null;
+  const notes = tracked ? writeScheduleChange(baseNotes, movePrefix, tracked) : baseNotes;
+  if (notes !== record.notes) reference.body = notes;
   reference.dueDate = new Date(target.start);
   const saved = findReminder(list, id).record;
   if (!sameSlot(saved, target) || saved.notes !== notes || saved.completed !== record.completed) {
     throw new Error("The move could not be verified. Read the original ID and inspect the destination before retrying");
   }
-  return {status: "saved", reminder: saved, calendar: mirror(saved, apple, useCalendar, allowConflict),
-    affected_dates: [...new Set([...original, ...affectedDates(saved)])].sort()};
+  return scheduleReceipt(list, saved, tracked || change, allowConflict, apple, Boolean(tracked));
+}
+
+function cancelReminder(list, id, change, apple) {
+  const {reference, record} = findReminder(list, id);
+  const previous = readScheduleChange(record.notes, cancelPrefix);
+  if (!sameRange(previous?.from || record, change.from)) {
+    throw new Error("Reminder has changed. Read it before canceling");
+  }
+  const cancellation = previous || change;
+  const notes = previous ? record.notes : writeScheduleChange(record.notes, cancelPrefix, cancellation);
+  if (!previous) reference.body = notes;
+  if (reference.remindMeDate()) reference.remindMeDate = null;
+  if (record.due) reference.dueDate = null;
+  const saved = findReminder(list, id).record;
+  if (!saved.canceled || saved.due || saved.notes !== notes || saved.completed !== record.completed) {
+    throw new Error("Could not verify the cancellation of " + id + ". Read it and retry with the same arguments");
+  }
+  return scheduleReceipt(list, saved, cancellation, false, apple);
 }
 
 if (typeof module !== "undefined") module.exports = {affectedDates, localSlot, readRange, reminderCommand};
